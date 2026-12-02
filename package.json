@@ -1,0 +1,58 @@
+{
+  "name": "roku-perf",
+  "version": "0.1.0",
+  "description": "Headless Roku performance capture: BrightScript Profiler (.bsprof) streams and Roku Resource Monitor sessions, on LAN devices and Roku Cloud Emulator",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test \"dist-test/test/*.test.js\"",
+    "lint": "tsc --noEmit -p tsconfig.test.json",
+    "live": "npm run build && node scripts/live-smoke.mjs",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "roku",
+    "bsprof",
+    "brightscript",
+    "profiler",
+    "resource-monitor",
+    "rce",
+    "cloud-emulator",
+    "performance"
+  ],
+  "author": "jack1590",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jack1590/roku-perf.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jack1590/roku-perf/issues"
+  },
+  "homepage": "https://github.com/jack1590/roku-perf#readme",
+  "dependencies": {
+    "roku-rce": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2"
+  }
+}
