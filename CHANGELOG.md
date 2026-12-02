@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Added
 - `captureResourceMonitor` takes `signal?: AbortSignal`: an abort kills the Resource Monitor process tree right away and rejects with `PerfError('aborted')`; an already-aborted signal rejects before the app starts.
 
