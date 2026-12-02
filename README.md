@@ -81,6 +81,7 @@ const rrm = await captureResourceMonitor({ target, outFile: 'out/session.json', 
 | `pollingIntervalSec` | 1 to 10. Default 1 |
 | `command` | Executable and leading args. Default `findResourceMonitor()` |
 | `flushTimeoutMs` | Default 75000 |
+| `signal` | `AbortSignal` to stop early: the app's process tree is killed and the call rejects with `aborted` |
 
 **How long a run takes.** Headless Resource Monitor writes `outFile` only on a 60 s backup timer and does no final save when stopped. So `captureResourceMonitor` waits for the first flush after `seconds`, then stops the app. A run takes `seconds` plus up to `flushTimeoutMs` (75 s by default), and the file covers whole 60 s blocks. `flushed: false` means no flush landed after `seconds` (the file holds an earlier one, if any).
 
@@ -98,7 +99,7 @@ Every failure is a `PerfError` with a stable `code`:
 | `bad_path` | A path or key name that could leave its URL prefix |
 | `connect` | Device unreachable, or the profiler stream broke |
 | `write` | The output file cannot be opened or written |
-| `aborted` | The signal was aborted before the stream opened |
+| `aborted` | The signal was aborted: before the bsprof stream opened, or at any point of a Resource Monitor capture |
 | `stream_http` | The profiler port answered non-200 (no profiling dev channel running) |
 | `rrm_not_found` | Resource Monitor not installed or not startable |
 | `rrm_exit` | Resource Monitor exited early (`exitCode`: 1 bad arguments, 2 connection or session failure) |

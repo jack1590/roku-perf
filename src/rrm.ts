@@ -116,13 +116,36 @@ function killTree(pid: number): void {
   else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
 }
 
+/** Live Resource Monitor pids. A detached child outlives its parent, so the parent kills them on its way out. */
+const live = new Set<number>();
+const killLive = () => { for (const pid of live) killTree(pid); live.clear(); };
+const onSignal = (signal: NodeJS.Signals) => {
+  killLive();
+  unhook();
+  // Listening turned off Node's default action; re-raise so the parent still exits as it would have.
+  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+};
+function unhook(): void {
+  process.off('exit', killLive);
+  process.off('SIGINT', onSignal);
+  process.off('SIGTERM', onSignal);
+}
+function track(pid: number): void {
+  if (!live.size) {
+    process.on('exit', killLive);
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+  }
+  live.add(pid);
+}
+
 /**
  * Runs Roku Resource Monitor headless for `seconds`, then waits for its next session flush and
  * stops it. Headless RRM only writes `--output-file` on a 60 s backup timer and does no final
  * save on exit, so the file covers whole 60 s blocks: up to 60 s after the last flush is lost.
  */
 export async function captureResourceMonitor(options: RrmCaptureOptions): Promise<RrmCaptureResult> {
-  const { seconds, flushTimeoutMs = 75_000 } = options;
+  const { seconds, flushTimeoutMs = 75_000, signal } = options;
   for (const [k, v] of Object.entries({ seconds: seconds * 1000, flushTimeoutMs })) {
     if (!(Number.isFinite(v) && v > 0 && v <= MAX_TIMER_MS)) throw new PerfError('bad_option', `${k} out of range: ${v}`);
   }
@@ -135,6 +158,8 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   const secret = isRce(options.target) ? options.target.token : undefined;
   // Mask before any slicing; maskSecret also catches fragments (a cut-off or partly printed token).
   const redact = (s: string) => (secret ? maskSecret(s, secret) : s);
+
+  if (signal?.aborted) throw new PerfError('aborted', 'Resource Monitor capture aborted before it started');
 
   mkdirSync(path.dirname(outFile), { recursive: true });
   rmSync(outFile, { force: true });
@@ -160,11 +185,16 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     child.on('error', (e) => { done = true; reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })); });
   });
   exited.catch(() => {});
+  /** Kills the app once, if it is still running. */
+  const stop = () => { if (!done && child.pid && live.delete(child.pid)) killTree(child.pid); };
+  if (child.pid) track(child.pid);
+  signal?.addEventListener('abort', stop, { once: true });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  /** Polls `cond` every 100 ms until it holds, the app exits, or `ms` passes. */
+  /** Polls `cond` every 100 ms until it holds, the app exits, or `ms` passes. Throws once `signal` aborts. */
   const until = async (ms: number, cond: () => boolean) => {
     const end = Date.now() + ms;
-    while (Date.now() < end && !done && !cond()) await wait(100);
+    while (!signal?.aborted && Date.now() < end && !done && !cond()) await wait(100);
+    if (signal?.aborted) throw new PerfError('aborted', 'Resource Monitor capture aborted');
   };
   const tail = () => redact(log()).slice(-500);
   const exitError = () => {
@@ -185,7 +215,10 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     if (flushed) await until(10_000, () => parses(outFile));
     if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
-    if (!done && child.pid) killTree(child.pid);
+    signal?.removeEventListener('abort', stop);
+    stop();
+    if (child.pid) live.delete(child.pid);
+    if (!live.size) unhook();
   }
 
   if (!existsSync(outFile)) throw new PerfError('rrm_no_output', `no session file written to ${outFile}. ${tail()}`);
