@@ -13,6 +13,11 @@ writeFileSync(`${args['output-file']}.argv.json`, JSON.stringify({
   tokenFromEnv: process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? null,
 }));
 
+if (mode === 'straddle') {
+  // No "Error:" line, so the caller falls back to the log tail; its 500-char cut lands inside the token.
+  console.error('A'.repeat(1000) + (process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? '') + 'B'.repeat(490));
+  process.exit(2);
+}
 if (mode === 'exit2') {
   console.error('Error: This device is in limited mode, you can\'t use this tool with it. token=' + (process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? ''));
   process.exit(2);

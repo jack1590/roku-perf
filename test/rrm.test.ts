@@ -24,6 +24,12 @@ test('rrmArgs for RCE passes the token in the environment, never in argv', () =>
   assert.deepEqual(env, { ROKU_CLOUD_EMULATOR_TOKEN: 'secret-token' });
 });
 
+test('rrmArgs refuses an instance URL the token must not reach', () => {
+  for (const instanceUrl of ['http://device.rce.roku.com/instance/a', 'https://evil.example/instance/a', 'https://rce.roku.com.evil.com/i']) {
+    assert.throws(() => rrmArgs({ target: { instanceUrl, token: 't' }, outFile: '/x/s.json' }));
+  }
+});
+
 test('rrmArgs validates its options', () => {
   const t = { host: '10.0.0.7' };
   assert.throws(() => rrmArgs({ target: t, outFile: '/x/s.txt' }), { code: 'bad_option' });
@@ -67,6 +73,27 @@ test('an early exit is an rrm_exit error with the exit code and a redacted messa
       return true;
     });
   } finally { delete process.env.FAKE_RRM_MODE; }
+});
+
+test('a token cut by the log tail is still not leaked', async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'straddle';
+  try {
+    await assert.rejects(captureResourceMonitor({ target: rce, outFile, seconds: 5, command: [process.execPath, fake] }), (e: any) => {
+      assert.equal(e.code, 'rrm_exit');
+      assert.doesNotMatch(e.message, /ret-token|secret/);
+      return true;
+    });
+  } finally { delete process.env.FAKE_RRM_MODE; }
+});
+
+test('a LAN run does not pass an inherited RCE token to the app', async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  process.env.ROKU_CLOUD_EMULATOR_TOKEN = 'inherited';
+  try {
+    await captureResourceMonitor({ target: { host: '10.0.0.7' }, outFile, seconds: 0.2, command: [process.execPath, fake] });
+    assert.equal(JSON.parse(readFileSync(`${outFile}.argv.json`, 'utf8')).tokenFromEnv, null);
+  } finally { delete process.env.ROKU_CLOUD_EMULATOR_TOKEN; }
 });
 
 test('no file after the flush window is an rrm_no_output error', async () => {

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { assertTokenUrl } from 'roku-rce';
 import { PerfError } from './errors.js';
 import { isRce, type RokuTarget } from './target.js';
 
@@ -57,6 +58,8 @@ export function rrmArgs(options: RrmOptions): { args: string[]; env: Record<stri
   if (!isRce(target) && (target.profilerPort !== undefined || target.ecpPort !== undefined)) {
     throw new PerfError('bad_option', 'Resource Monitor takes a plain device IP; port overrides are not supported');
   }
+  // Resource Monitor sends the token to this URL: hold it to the same rule as our own requests.
+  if (isRce(target)) assertTokenUrl(target.instanceUrl);
 
   const args = [
     '--headless',
@@ -118,63 +121,80 @@ function killTree(pid: number): void {
  */
 export async function captureResourceMonitor(options: RrmCaptureOptions): Promise<RrmCaptureResult> {
   const { seconds, flushTimeoutMs = 75_000 } = options;
-  if (!(seconds > 0)) throw new PerfError('bad_option', `seconds must be > 0, got ${seconds}`);
+  for (const [k, v] of Object.entries({ seconds: seconds * 1000, flushTimeoutMs })) {
+    if (!(Number.isFinite(v) && v > 0 && v <= MAX_TIMER_MS)) throw new PerfError('bad_option', `${k} out of range: ${v}`);
+  }
   const outFile = path.resolve(options.outFile);
   const { args, env } = rrmArgs({ ...options, outFile });
   const command = options.command ?? [findResourceMonitor() ?? ''];
   if (!command[0]) {
     throw new PerfError('rrm_not_found', 'Roku Resource Monitor is not installed (or set ROKU_RRM_EXE to its executable)');
   }
-  const secret = 'token' in options.target ? options.target.token : undefined;
+  const secret = isRce(options.target) ? options.target.token : undefined;
+  // Redact before any slicing, so a cut can never leave a fragment of the token.
   const redact = (s: string) => (secret ? s.split(secret).join('***') : s);
 
   mkdirSync(path.dirname(outFile), { recursive: true });
   rmSync(outFile, { force: true });
 
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
+  if (!secret) delete childEnv.ROKU_CLOUD_EMULATOR_TOKEN; // a LAN run must not inherit one
   const child = spawn(command[0], [...command.slice(1), ...args], {
-    env: { ...process.env, ...env },
+    env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     detached: process.platform !== 'win32',
   });
   let log = '';
-  const collect = (c: Buffer) => { log = (log + c.toString()).slice(-8_000); };
+  // Redacting the whole buffer each time: an unredacted (partial) token can only sit at the end.
+  const collect = (c: Buffer) => { log = redact(log + c.toString()).slice(-8_000); };
   child.stdout?.on('data', collect);
   child.stderr?.on('data', collect);
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.on('exit', (code) => resolve(code));
-    child.on('error', (e) => reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })));
-  });
   let done = false;
-  exited.finally(() => { done = true; }).catch(() => {});
+  let exitCode: number | null = null;
+  const exited = new Promise<void>((resolve, reject) => {
+    child.on('exit', (code) => { done = true; exitCode = code; resolve(); });
+    child.on('error', (e) => { done = true; reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })); });
+  });
+  exited.catch(() => {});
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Polls `cond` every 100 ms until it holds, the app exits, or `ms` passes. */
+  const until = async (ms: number, cond: () => boolean) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !done && !cond()) await wait(100);
+  };
+  const tail = () => redact(log).slice(-500);
+  const exitError = () => {
+    const errors = log.split(/\r?\n/).filter((l) => /^(Error|Warning):/.test(l)).join(' ');
+    return new PerfError('rrm_exit', redact(`Resource Monitor exited (code ${exitCode}). ${errors || tail()}`), { exitCode: exitCode ?? undefined });
+  };
   let flushed = false;
 
   try {
-    const until = (ms: number, cond: () => boolean) => Promise.race([
-      exited.then(() => {}),
-      (async () => { const end = Date.now() + ms; while (Date.now() < end && !cond()) await wait(100); })(),
-    ]);
-
-    await until(seconds * 1000, () => done);
-    if (done) {
-      const code = await exited;
-      const errors = log.split(/\r?\n/).filter((l) => /^(Error|Warning):/.test(l)).join(' ');
-      throw new PerfError('rrm_exit', redact(`Resource Monitor exited early (code ${code}). ${errors || log.slice(-500)}`), { exitCode: code ?? undefined });
-    }
+    await until(seconds * 1000, () => false);
+    await Promise.race([exited, wait(0)]); // surface a spawn error
+    if (done) throw exitError();
 
     const deadline = Date.now();
     await until(flushTimeoutMs, () => mtime(outFile) > deadline);
     flushed = mtime(outFile) > deadline;
-    if (flushed) await wait(1_000); // RRM rewrites the file through a temp stream; let it land
+    // RRM may still be writing; wait until the file parses (bounded) before stopping it.
+    if (flushed) await until(10_000, () => parses(outFile));
+    if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
     if (!done && child.pid) killTree(child.pid);
   }
 
-  if (!existsSync(outFile)) throw new PerfError('rrm_no_output', redact(`no session file written to ${outFile}. ${log.slice(-500)}`));
+  if (!existsSync(outFile)) throw new PerfError('rrm_no_output', `no session file written to ${outFile}. ${tail()}`);
   const text = readFileSync(outFile, 'utf8');
   try { JSON.parse(text); } catch (e) {
     throw new PerfError('rrm_bad_output', `session file is not valid JSON (stopped mid-write?): ${outFile}`, { cause: e });
   }
   return { path: outFile, bytes: Buffer.byteLength(text), flushed };
 }
+
+function parses(file: string): boolean {
+  try { JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; }
+}
+
+const MAX_TIMER_MS = 2 ** 31 - 1;

@@ -2,6 +2,8 @@ export type PerfErrorCode =
   | 'bad_option'
   | 'bad_path'
   | 'connect'
+  | 'write'
+  | 'aborted'
   | 'stream_http'
   | 'rrm_not_found'
   | 'rrm_exit'

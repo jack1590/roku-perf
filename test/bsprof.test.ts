@@ -62,13 +62,46 @@ test('forces the stream closed when the device ignores Home', async () => {
   } finally { dev.close(); }
 });
 
-test('exitChannel:false cuts the stream without pressing Home', async () => {
+test('exitChannel:false cuts the stream without pressing Home, and bytes match the file', async () => {
   const dev = await fakeDevice();
   try {
-    const r = await captureBsprof({ target: dev.target, out: outFile(), seconds: 0.1, exitChannel: false });
+    const out = outFile();
+    const r = await captureBsprof({ target: dev.target, out, seconds: 0.1, exitChannel: false });
     assert.equal(r.endedBy, 'cut');
     assert.deepEqual(dev.keys, []);
+    assert.equal(r.bytes, readFileSync(out).length);
   } finally { dev.close(); }
+});
+
+test('a file that cannot be written is a write error, not a connect error', async () => {
+  const dev = await fakeDevice();
+  try {
+    const dir = mkdtempSync(path.join(tmpdir(), 'roku-perf-'));
+    await assert.rejects(captureBsprof({ target: dev.target, out: dir, seconds: 1 }), { code: 'write' });
+  } finally { dev.close(); }
+});
+
+test('an already-aborted signal stops before connecting', async () => {
+  await assert.rejects(
+    captureBsprof({ target: { host: '127.0.0.1', profilerPort: 9 }, out: outFile(), signal: AbortSignal.abort() }),
+    { code: 'aborted' },
+  );
+});
+
+test('an abort during capture ends it as aborted', async () => {
+  const dev = await fakeDevice();
+  try {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 100);
+    const r = await captureBsprof({ target: dev.target, out: outFile(), signal: ac.signal });
+    assert.equal(r.endedBy, 'aborted');
+  } finally { dev.close(); }
+});
+
+test('rejects durations a timer cannot hold', async () => {
+  for (const seconds of [Infinity, 3e6, Number.NaN]) {
+    await assert.rejects(captureBsprof({ target: { host: '127.0.0.1' }, out: outFile(), seconds }), { code: 'bad_option' });
+  }
 });
 
 test('a non-200 answer is a stream_http error naming the manifest keys', async () => {

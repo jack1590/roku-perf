@@ -15,7 +15,7 @@ Agents, CI jobs and scripts can then capture profiles without anyone clicking th
 npm install roku-perf
 ```
 
-Node 18 or later. The Resource Monitor capture also needs Roku Resource Monitor installed (Windows or macOS).
+Node 22 or later (the version CI tests). The Resource Monitor capture also needs Roku Resource Monitor installed (Windows or macOS).
 
 ## Quick start
 
@@ -79,7 +79,7 @@ const rrm = await captureResourceMonitor({ target, outFile: 'out/session.json', 
 | `command` | Executable and leading args. Default `findResourceMonitor()` |
 | `flushTimeoutMs` | Default 75000 |
 
-**How long a run takes.** Headless Resource Monitor writes `outFile` only on a 60 s backup timer and does no final save when stopped. So `captureResourceMonitor` waits for the first flush after `seconds`, then stops the app. A run takes up to `seconds` + 60 s, and the file covers whole 60 s blocks. `flushed: false` means no flush landed after `seconds` (the file holds an earlier one, if any).
+**How long a run takes.** Headless Resource Monitor writes `outFile` only on a 60 s backup timer and does no final save when stopped. So `captureResourceMonitor` waits for the first flush after `seconds`, then stops the app. A run takes `seconds` plus up to `flushTimeoutMs` (75 s by default), and the file covers whole 60 s blocks. `flushed: false` means no flush landed after `seconds` (the file holds an earlier one, if any).
 
 **Finding the app.** `findResourceMonitor()` checks `ROKU_RRM_EXE`, then the newest `%LOCALAPPDATA%\roku_resource_monitor\app-*\roku-resource-monitor.exe` on Windows, then `/Applications/roku-resource-monitor.app` on macOS (not yet checked on a Mac).
 
@@ -94,6 +94,8 @@ Every failure is a `PerfError` with a stable `code`:
 | `bad_option` | Invalid option |
 | `bad_path` | A path or key name that could leave its URL prefix |
 | `connect` | Device unreachable, or the profiler stream broke |
+| `write` | The output file cannot be opened or written |
+| `aborted` | The signal was aborted before the stream opened |
 | `stream_http` | The profiler port answered non-200 (no profiling dev channel running) |
 | `rrm_not_found` | Resource Monitor not installed or not startable |
 | `rrm_exit` | Resource Monitor exited early (`exitCode`: 1 bad arguments, 2 connection or session failure) |
@@ -104,7 +106,7 @@ Every failure is a `PerfError` with a stable `code`:
 
 - The RCE token is only sent over https to `rce.roku.com` hosts on port 443 (checked with roku-rce's `assertTokenUrl` before every request). Redirects are never followed.
 - Paths and key names cannot leave their URL prefix (`.`/`..` segments, also percent-encoded, are refused).
-- The token is passed to Resource Monitor through its environment, and is redacted from error messages.
+- The token is passed to Resource Monitor through its environment (never the command line), only for an instance URL that passes the same check, and is redacted from error messages. A LAN run removes any inherited `ROKU_CLOUD_EMULATOR_TOKEN`.
 
 ## Develop
 

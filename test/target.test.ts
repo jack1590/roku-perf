@@ -35,4 +35,5 @@ test('the token is never sent outside rce.roku.com over https', () => {
 test('paths cannot escape their prefix', () => {
   assert.throws(() => portUrl(rce, 8090, '../../api/v1/devices'), { code: 'bad_path' });
   assert.throws(() => keyUrl(rce, '%2e%2e/x'), { code: 'bad_path' });
+  assert.throws(() => portUrl(rce, 8090, 'a/%E0'), { code: 'bad_path' });
 });

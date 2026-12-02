@@ -7,6 +7,8 @@ export interface SendOptions {
   method?: 'GET' | 'POST';
   /** Time to get response headers; the body may stream for longer. */
   timeoutMs?: number;
+  /** Aborts the request while it is connecting. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -17,15 +19,20 @@ export function send(target: RokuTarget, url: URL, options: SendOptions = {}): P
   const headers = authHeaders(target, url);
   const lib = url.protocol === 'https:' ? https : http;
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const { signal } = options;
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new PerfError('aborted', 'aborted before connecting'));
+    const onAbort = () => req.destroy(new PerfError('aborted', 'aborted while connecting'));
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
     const req = lib.request(url, { method: options.method ?? 'GET', headers, agent: false }, (res) => {
-      clearTimeout(timer);
+      done();
       resolve(res);
     });
     const timer = setTimeout(() => req.destroy(new Error(`no response within ${timeoutMs} ms`)), timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
     req.on('error', (e) => {
-      clearTimeout(timer);
-      reject(new PerfError('connect', `cannot reach ${url.origin}: ${e.message}`, { cause: e }));
+      done();
+      reject(e instanceof PerfError ? e : new PerfError('connect', `cannot reach ${url.origin}: ${e.message}`, { cause: e }));
     });
     req.end();
   });

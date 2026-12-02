@@ -25,7 +25,10 @@ const PORT_DEFAULTS: Record<number, keyof LanTarget> = { 8090: 'profilerPort', 8
 
 function safePath(p: string): string {
   const segments = p.split('/');
-  if (segments.some((s) => { const d = decodeURIComponent(s); return d === '.' || d === '..' || d.includes('/') || d.includes('\\'); })) {
+  const decode = (s: string) => {
+    try { return decodeURIComponent(s); } catch { throw new PerfError('bad_path', `malformed percent-encoding in path: ${p}`); }
+  };
+  if (segments.some((s) => { const d = decode(s); return d === '.' || d === '..' || d.includes('/') || d.includes('\\'); })) {
     throw new PerfError('bad_path', `path must not contain . or .. segments: ${p}`);
   }
   return p.replace(/^\/+/, '');

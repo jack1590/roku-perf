@@ -1,6 +1,6 @@
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
+import { once } from 'node:events';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { PerfError } from './errors.js';
 import { send, sendStatus } from './http.js';
 import { keyUrl, portUrl, type RokuTarget } from './target.js';
@@ -43,11 +43,16 @@ export interface BsprofCaptureResult {
  */
 export async function captureBsprof(options: BsprofCaptureOptions): Promise<BsprofCaptureResult> {
   const { target, seconds, exitChannel = true, closeTimeoutMs = 15_000, connectTimeoutMs = 10_000, signal } = options;
-  if (seconds !== undefined && !(seconds > 0)) throw new PerfError('bad_option', `seconds must be > 0, got ${seconds}`);
+  if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= MAX_TIMER_MS)) {
+    throw new PerfError('bad_option', `seconds must be > 0 and at most ${MAX_TIMER_MS / 1000}, got ${seconds}`);
+  }
+  for (const [k, v] of Object.entries({ closeTimeoutMs, connectTimeoutMs })) {
+    if (!(Number.isFinite(v) && v >= 0 && v <= MAX_TIMER_MS)) throw new PerfError('bad_option', `${k} must be 0..${MAX_TIMER_MS}, got ${v}`);
+  }
   const out = path.resolve(options.out);
 
   const url = portUrl(target, PROFILER_PORT, PROFILER_PATH);
-  const res = await send(target, url, { timeoutMs: connectTimeoutMs });
+  const res = await send(target, url, { timeoutMs: connectTimeoutMs, signal });
   if (res.statusCode !== 200) {
     res.resume();
     throw new PerfError(
@@ -56,35 +61,69 @@ export async function captureBsprof(options: BsprofCaptureOptions): Promise<Bspr
     );
   }
 
-  mkdirSync(path.dirname(out), { recursive: true });
-  let bytes = 0;
-  res.on('data', (c: Buffer) => { bytes += c.length; });
+  // Open the file before reading, so a bad path is a write error and nothing is lost.
+  const ws = await openFile(out).catch((e) => { res.destroy(); throw e; });
 
   let endedBy: BsprofCaptureResult['endedBy'] = 'device';
   let homeStatus: number | undefined;
+  let home: Promise<void> | undefined;
+  let stopped = false;
   const timers: NodeJS.Timeout[] = [];
-  const stop = (why: BsprofCaptureResult['endedBy']) => { endedBy = why; res.destroy(); };
+
+  const finished = new Promise<void>((resolve, reject) => {
+    let failed: PerfError | undefined;
+    ws.on('error', (e) => { failed = new PerfError('write', `cannot write ${out}: ${e.message}`, { cause: e }); res.destroy(); });
+    ws.on('close', () => (failed ? reject(failed) : resolve()));
+    res.on('end', () => ws.end());
+    res.on('close', () => {
+      if (res.complete || stopped) return ws.end();
+      failed ??= new PerfError('connect', `profiler stream broke after ${ws.bytesWritten} bytes (partial file kept at ${out})`);
+      ws.end();
+    });
+  });
+  // Stop reading but keep what was received: unpipe, then end the file so buffered writes land.
+  const stop = (why: BsprofCaptureResult['endedBy']) => {
+    if (stopped || res.complete) return;
+    stopped = true;
+    endedBy = why;
+    res.unpipe(ws);
+    res.destroy();
+  };
+  res.pipe(ws);
 
   if (seconds !== undefined) {
-    timers.push(setTimeout(async () => {
+    timers.push(setTimeout(() => {
       if (!exitChannel) return stop('cut');
-      homeStatus = await sendStatus(target, keyUrl(target, 'Home'), { method: 'POST', timeoutMs: 5_000 });
-      if (!res.complete && !res.destroyed) timers.push(setTimeout(() => stop('forced'), closeTimeoutMs));
+      home = sendStatus(target, keyUrl(target, 'Home'), { method: 'POST', timeoutMs: 5_000 }).then((s) => { homeStatus = s; });
+      timers.push(setTimeout(() => stop('forced'), closeTimeoutMs));
     }, seconds * 1000));
   }
   const onAbort = () => stop('aborted');
+  if (signal?.aborted) onAbort();
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    await pipeline(res, createWriteStream(out));
-  } catch (e) {
-    // Our own stop() surfaces here as a premature close; anything else broke the stream.
-    if (endedBy === 'device') {
-      throw new PerfError('connect', `profiler stream broke after ${bytes} bytes (partial file kept at ${out})`, { cause: e });
-    }
+    await finished;
+    await home;
   } finally {
     timers.forEach(clearTimeout);
     signal?.removeEventListener('abort', onAbort);
   }
-  return { path: out, bytes, endedBy, ...(homeStatus === undefined ? {} : { homeStatus }) };
+  return { path: out, bytes: ws.bytesWritten, endedBy, ...(homeStatus === undefined ? {} : { homeStatus }) };
 }
+
+async function openFile(out: string): Promise<WriteStream> {
+  let ws: WriteStream | undefined;
+  try {
+    mkdirSync(path.dirname(out), { recursive: true });
+    ws = createWriteStream(out);
+    await once(ws, 'open');
+    return ws;
+  } catch (e) {
+    ws?.destroy();
+    throw new PerfError('write', `cannot write ${out}: ${(e as Error).message}`, { cause: e });
+  }
+}
+
+/** Largest delay Node's setTimeout honours; above it the timer fires after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;

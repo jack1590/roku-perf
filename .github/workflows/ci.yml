@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: package.json version has a CHANGELOG entry or [Unreleased] is used
+      - name: CHANGELOG has a section for the package version or [Unreleased]
         shell: bash
         run: |
           v=$(node -p "require('./package.json').version")
