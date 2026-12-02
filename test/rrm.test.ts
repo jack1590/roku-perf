@@ -228,3 +228,21 @@ test('a SIGTERM the host handles itself leaves the capture running', async () =>
     assert.equal((await run).flushed, true);
   } finally { process.off('SIGTERM', hostHandler); }
 });
+
+test('a capture that starts while another one is ending does not register the handlers twice', async () => {
+  const events = ['exit', 'SIGINT', 'SIGTERM'] as const;
+  const counts = () => events.map((e) => process.listenerCount(e));
+  const before = counts();
+  const first = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'exit2';
+  const a = captureResourceMonitor({ target: lan, outFile: first, seconds: 5, command: [process.execPath, fake] });
+  delete process.env.FAKE_RRM_MODE;
+  a.catch(() => {});
+  // Start the second one after the first app has exited but before its capture has finished.
+  assert.ok(await waitFor(() => fakePid(first) > 0 && !alive(fakePid(first))));
+  await sleep(20);
+  const b = captureResourceMonitor({ target: lan, outFile: path.join(tmp(), 'session.json'), seconds: 0.3, command: [process.execPath, fake] });
+  await assert.rejects(a, { code: 'rrm_exit' });
+  await b;
+  assert.deepEqual(counts(), before);
+});
