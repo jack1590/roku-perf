@@ -15,8 +15,9 @@ group outlives the parent.
 2. Parent exit: one module-level registry of live Resource Monitor pids.
    - The first live capture adds one `process.on('exit')`, `'SIGINT'` and `'SIGTERM'` handler; the last one
      to end removes them. Concurrent captures share them, so no MaxListeners warnings.
-   - `exit` kills every live tree. A signal kills every live tree, removes the handlers, and re-raises the
-     signal when no other listener is left, so the parent exits as it would have without us.
+   - `exit` kills every live tree. When ours is the only listener, a signal kills every live tree, removes
+     the handlers and re-raises the signal, so the parent exits as it would have without us. A signal the
+     host also listens for is left to the host; the `exit` hook covers its `process.exit()`.
 3. Version 0.2.0; CHANGELOG entries under `## [Unreleased]` (the PO cuts 0.2.0); README documents `signal`.
 
 ## Tests (test-first, each fails before the code)
@@ -26,4 +27,7 @@ group outlives the parent.
 - `process.listenerCount` for `exit`, `SIGINT`, `SIGTERM` is +1 during two concurrent captures and back to
   the baseline after.
 - A parent that calls `process.exit()` mid-capture leaves no fake running.
-- A parent that gets `SIGTERM` (emitted in-process, so it also runs on Windows) kills the fake and still exits.
+- A parent that gets `SIGTERM` kills the fake and still exits (a real signal on POSIX; emitted in-process on
+  Windows, where a real one terminates without running handlers).
+- A `SIGTERM` the host handles itself leaves the capture running (we act only as the last listener).
+- A capture that starts while another one is ending does not register the handlers twice.

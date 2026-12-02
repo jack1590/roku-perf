@@ -118,6 +118,8 @@ function killTree(pid: number): void {
 
 /** Live Resource Monitor pids. A detached child outlives its parent, so the parent kills them on its way out. */
 const live = new Set<number>();
+// Not `live.size`: a pid leaves `live` when its app exits, before that capture unhooks in `finally`.
+let hooked = false;
 const killLive = () => { for (const pid of live) killTree(pid); live.clear(); };
 const onSignal = (signal: NodeJS.Signals) => {
   // Another listener owns this signal and may keep running; the exit hook still covers its process.exit().
@@ -128,12 +130,14 @@ const onSignal = (signal: NodeJS.Signals) => {
   process.kill(process.pid, signal);
 };
 function unhook(): void {
+  hooked = false;
   process.off('exit', killLive);
   process.off('SIGINT', onSignal);
   process.off('SIGTERM', onSignal);
 }
 function track(pid: number): void {
-  if (!live.size) {
+  if (!hooked) {
+    hooked = true;
     process.on('exit', killLive);
     process.on('SIGINT', onSignal);
     process.on('SIGTERM', onSignal);
