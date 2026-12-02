@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { assertTokenUrl } from 'roku-rce';
 import { PerfError } from './errors.js';
@@ -37,6 +37,8 @@ export interface RrmCaptureOptions extends RrmOptions {
   command?: string[];
   /** How long to wait for a flush after `seconds`. Default 75000 (one 60 s backup cycle plus margin). */
   flushTimeoutMs?: number;
+  /** Aborts the capture: the app is killed and the call rejects with `PerfError('aborted')`. */
+  signal?: AbortSignal;
 }
 
 export interface RrmCaptureResult {
@@ -114,13 +116,42 @@ function killTree(pid: number): void {
   else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
 }
 
+/** Live Resource Monitor pids. A detached child outlives its parent, so the parent kills them on its way out. */
+const live = new Set<number>();
+// Not `live.size`: a pid leaves `live` when its app exits, before that capture unhooks in `finally`.
+let hooked = false;
+const killLive = () => { for (const pid of live) killTree(pid); live.clear(); };
+const onSignal = (signal: NodeJS.Signals) => {
+  // Another listener owns this signal and may keep running; the exit hook still covers its process.exit().
+  if (process.listenerCount(signal) > 1) return;
+  killLive();
+  unhook();
+  // Listening turned off Node's default action; re-raise so the parent still exits as it would have.
+  process.kill(process.pid, signal);
+};
+function unhook(): void {
+  hooked = false;
+  process.off('exit', killLive);
+  process.off('SIGINT', onSignal);
+  process.off('SIGTERM', onSignal);
+}
+function track(pid: number): void {
+  if (!hooked) {
+    hooked = true;
+    process.on('exit', killLive);
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+  }
+  live.add(pid);
+}
+
 /**
  * Runs Roku Resource Monitor headless for `seconds`, then waits for its next session flush and
  * stops it. Headless RRM only writes `--output-file` on a 60 s backup timer and does no final
  * save on exit, so the file covers whole 60 s blocks: up to 60 s after the last flush is lost.
  */
 export async function captureResourceMonitor(options: RrmCaptureOptions): Promise<RrmCaptureResult> {
-  const { seconds, flushTimeoutMs = 75_000 } = options;
+  const { seconds, flushTimeoutMs = 75_000, signal } = options;
   for (const [k, v] of Object.entries({ seconds: seconds * 1000, flushTimeoutMs })) {
     if (!(Number.isFinite(v) && v > 0 && v <= MAX_TIMER_MS)) throw new PerfError('bad_option', `${k} out of range: ${v}`);
   }
@@ -133,6 +164,8 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   const secret = isRce(options.target) ? options.target.token : undefined;
   // Mask before any slicing; maskSecret also catches fragments (a cut-off or partly printed token).
   const redact = (s: string) => (secret ? maskSecret(s, secret) : s);
+
+  if (signal?.aborted) throw new PerfError('aborted', 'Resource Monitor capture aborted before it started');
 
   mkdirSync(path.dirname(outFile), { recursive: true });
   rmSync(outFile, { force: true });
@@ -154,15 +187,21 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   let done = false;
   let exitCode: number | null = null;
   const exited = new Promise<void>((resolve, reject) => {
-    child.on('exit', (code) => { done = true; exitCode = code; resolve(); });
+    // Off the live list at once, so a parent exit never kills a pid that may be reused.
+    child.on('exit', (code) => { done = true; exitCode = code; if (child.pid) live.delete(child.pid); resolve(); });
     child.on('error', (e) => { done = true; reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })); });
   });
   exited.catch(() => {});
+  /** Kills the app once, if it is still running. */
+  const stop = () => { if (!done && child.pid && live.delete(child.pid)) killTree(child.pid); };
+  if (child.pid) track(child.pid);
+  signal?.addEventListener('abort', stop, { once: true });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  /** Polls `cond` every 100 ms until it holds, the app exits, or `ms` passes. */
+  /** Polls `cond` every 100 ms until it holds, the app exits, or `ms` passes. Throws once `signal` aborts. */
   const until = async (ms: number, cond: () => boolean) => {
     const end = Date.now() + ms;
-    while (Date.now() < end && !done && !cond()) await wait(100);
+    while (!signal?.aborted && Date.now() < end && !done && !cond()) await wait(100);
+    if (signal?.aborted) throw new PerfError('aborted', 'Resource Monitor capture aborted');
   };
   const tail = () => redact(log()).slice(-500);
   const exitError = () => {
@@ -170,32 +209,41 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     return new PerfError('rrm_exit', redact(`Resource Monitor exited (code ${exitCode}). ${errors || tail()}`), { exitCode: exitCode ?? undefined });
   };
   let flushed = false;
+  let good: string | undefined; // the last session text that parsed
 
   try {
     await until(seconds * 1000, () => false);
     await Promise.race([exited, wait(0)]); // surface a spawn error
+    await until(0, () => true); // an abort that landed during the race wins over the exit it caused
     if (done) throw exitError();
 
     const deadline = Date.now();
     await until(flushTimeoutMs, () => mtime(outFile) > deadline);
     flushed = mtime(outFile) > deadline;
     // RRM may still be writing; wait until the file parses (bounded) before stopping it.
-    if (flushed) await until(10_000, () => parses(outFile));
+    if (flushed) await until(10_000, () => (good = jsonText(outFile)) !== undefined);
     if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
-    if (!done && child.pid) killTree(child.pid);
+    signal?.removeEventListener('abort', stop);
+    stop();
+    if (child.pid) live.delete(child.pid);
+    if (!live.size) unhook();
   }
 
   if (!existsSync(outFile)) throw new PerfError('rrm_no_output', `no session file written to ${outFile}. ${tail()}`);
-  const text = readFileSync(outFile, 'utf8');
+  let text = readFileSync(outFile, 'utf8');
   try { JSON.parse(text); } catch (e) {
-    throw new PerfError('rrm_bad_output', `session file is not valid JSON (stopped mid-write?): ${outFile}`, { cause: e });
+    // Stopping the app can land in the middle of a rewrite: put back the last complete session.
+    if (good === undefined) throw new PerfError('rrm_bad_output', `session file is not valid JSON (stopped mid-write?): ${outFile}`, { cause: e });
+    writeFileSync(outFile, good);
+    text = good;
   }
   return { path: outFile, bytes: Buffer.byteLength(text), flushed };
 }
 
-function parses(file: string): boolean {
-  try { JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; }
+/** The file's text if it holds valid JSON, else undefined. */
+function jsonText(file: string): string | undefined {
+  try { const t = readFileSync(file, 'utf8'); JSON.parse(t); return t; } catch { return undefined; }
 }
 
 const MAX_TIMER_MS = 2 ** 31 - 1;

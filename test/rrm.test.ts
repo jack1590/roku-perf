@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rrmArgs, findResourceMonitor, captureResourceMonitor } from '../src/rrm.js';
+import { spawn } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 
 const fake = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../test/fixtures/fake-rrm.mjs');
 const tmp = () => mkdtempSync(path.join(tmpdir(), 'roku-perf-rrm-'));
@@ -59,6 +61,18 @@ test('captures, waits for the next flush after the duration, and returns valid J
   const seen = JSON.parse(readFileSync(`${outFile}.argv.json`, 'utf8'));
   assert.equal(seen.tokenFromEnv, 'secret-token');
   assert.ok(!seen.argv.join(' ').includes('secret-token'));
+});
+
+test('stopping the app mid-write still returns the last complete session', async () => {
+  for (let i = 0; i < 5; i++) {
+    const outFile = path.join(tmp(), 'session.json');
+    process.env.FAKE_RRM_MODE = 'midwrite';
+    try {
+      const r = await captureResourceMonitor({ target: rce, outFile, seconds: 0.2, command: [process.execPath, fake] });
+      assert.equal(r.flushed, true);
+      assert.equal(JSON.parse(readFileSync(outFile, 'utf8')).channel.id, 'dev');
+    } finally { delete process.env.FAKE_RRM_MODE; }
+  }
 });
 
 test('an early exit is an rrm_exit error with the exit code and a redacted message', async () => {
@@ -120,4 +134,127 @@ test('no file after the flush window is an rrm_no_output error', async () => {
     );
     assert.equal(existsSync(outFile), false);
   } finally { delete process.env.FAKE_RRM_MODE; }
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e: any) { return e.code === 'EPERM'; } };
+async function waitFor(cond: () => boolean, ms = 5_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await sleep(50);
+  return cond();
+}
+/** The fake's pid, once it has started (0 before). */
+const fakePid = (outFile: string): number => {
+  try { return JSON.parse(readFileSync(`${outFile}.argv.json`, 'utf8')).pid; } catch { return 0; }
+};
+const lan = { host: '10.0.0.7' };
+
+test('an abort mid-capture kills the app right away and rejects with aborted', async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  const ac = new AbortController();
+  const run = captureResourceMonitor({ target: lan, outFile, seconds: 5, command: [process.execPath, fake], signal: ac.signal });
+  run.catch(() => {});
+  assert.ok(await waitFor(() => fakePid(outFile) > 0), 'fake never started');
+  const pid = fakePid(outFile);
+  ac.abort();
+  await assert.rejects(Promise.race([run, sleep(2_000).then(() => { throw new Error('abort ignored'); })]), { code: 'aborted' });
+  try {
+    assert.ok(await waitFor(() => !alive(pid)), `fake ${pid} still running`);
+  } finally { if (alive(pid)) process.kill(pid); }
+});
+
+test('an already-aborted signal rejects before the app is spawned', async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  await assert.rejects(
+    captureResourceMonitor({ target: lan, outFile, seconds: 0.2, command: [process.execPath, fake], signal: AbortSignal.abort() }),
+    { code: 'aborted' },
+  );
+  await sleep(300);
+  assert.equal(existsSync(`${outFile}.argv.json`), false);
+});
+
+test('concurrent captures share one exit/SIGINT/SIGTERM handler each, removed afterwards', async () => {
+  const events = ['exit', 'SIGINT', 'SIGTERM'] as const;
+  const counts = () => events.map((e) => process.listenerCount(e));
+  const before = counts();
+  const ac = new AbortController();
+  const runs = [0, 1].map(() => captureResourceMonitor({
+    target: lan, outFile: path.join(tmp(), 'session.json'), seconds: 0.3, command: [process.execPath, fake], signal: ac.signal,
+  }));
+  assert.deepEqual(counts(), before.map((n) => n + 1));
+  await Promise.all(runs);
+  assert.deepEqual(counts(), before);
+  assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+});
+
+const rrmModule = new URL('../src/rrm.js', import.meta.url).href;
+/** Runs a Node parent that starts a capture, then does `action` once the fake is up. */
+async function parentDoing(action: string): Promise<{ code: number | null; signal: string | null; pid: number }> {
+  const outFile = path.join(tmp(), 'session.json');
+  const script = `
+import { captureResourceMonitor } from ${JSON.stringify(rrmModule)};
+import { readFileSync } from 'node:fs';
+captureResourceMonitor({ target: { host: '10.0.0.7' }, outFile: ${JSON.stringify(outFile)}, seconds: 20, command: [process.execPath, ${JSON.stringify(fake)}] }).catch(() => {});
+const t = setInterval(() => {
+  try { JSON.parse(readFileSync(${JSON.stringify(`${outFile}.argv.json`)}, 'utf8')); } catch { return; }
+  clearInterval(t);
+  ${action}
+}, 50);`;
+  const parent = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' });
+  const ended = new Promise<{ code: number | null; signal: string | null }>((r) => parent.on('exit', (code, signal) => r({ code, signal })));
+  const result = await Promise.race([ended, sleep(8_000).then(() => null)]);
+  const pid = fakePid(outFile);
+  if (!result) {
+    parent.kill('SIGKILL');
+    if (pid && alive(pid)) process.kill(pid);
+    assert.fail('parent did not exit');
+  }
+  return { ...result, pid };
+}
+
+test('a parent that exits mid-capture leaves no Resource Monitor running', async () => {
+  const { code, pid } = await parentDoing('process.exit(3);');
+  assert.equal(code, 3);
+  assert.ok(pid > 0);
+  try {
+    assert.ok(await waitFor(() => !alive(pid)), `fake ${pid} outlived its parent`);
+  } finally { if (alive(pid)) process.kill(pid); }
+});
+
+test('a parent sent SIGTERM mid-capture kills the app and still exits', async () => {
+  // On Windows a real SIGTERM terminates without running handlers, so there it is emitted in-process.
+  const { signal, pid } = await parentDoing(process.platform === 'win32' ? "process.emit('SIGTERM', 'SIGTERM');" : "process.kill(process.pid, 'SIGTERM');");
+  if (process.platform !== 'win32') assert.equal(signal, 'SIGTERM');
+  assert.ok(pid > 0);
+  try {
+    assert.ok(await waitFor(() => !alive(pid)), `fake ${pid} outlived its parent`);
+  } finally { if (alive(pid)) process.kill(pid); }
+});
+
+test('a SIGTERM the host handles itself leaves the capture running', async () => {
+  const hostHandler = () => {};
+  process.on('SIGTERM', hostHandler);
+  try {
+    const run = captureResourceMonitor({ target: lan, outFile: path.join(tmp(), 'session.json'), seconds: 0.3, command: [process.execPath, fake] });
+    process.emit('SIGTERM', 'SIGTERM');
+    assert.equal((await run).flushed, true);
+  } finally { process.off('SIGTERM', hostHandler); }
+});
+
+test('a capture that starts while another one is ending does not register the handlers twice', async () => {
+  const events = ['exit', 'SIGINT', 'SIGTERM'] as const;
+  const counts = () => events.map((e) => process.listenerCount(e));
+  const before = counts();
+  const first = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'exit2';
+  const a = captureResourceMonitor({ target: lan, outFile: first, seconds: 5, command: [process.execPath, fake] });
+  delete process.env.FAKE_RRM_MODE;
+  a.catch(() => {});
+  // Start the second one after the first app has exited but before its capture has finished.
+  assert.ok(await waitFor(() => fakePid(first) > 0 && !alive(fakePid(first))));
+  await sleep(20);
+  const b = captureResourceMonitor({ target: lan, outFile: path.join(tmp(), 'session.json'), seconds: 0.3, command: [process.execPath, fake] });
+  await assert.rejects(a, { code: 'rrm_exit' });
+  await b;
+  assert.deepEqual(counts(), before);
 });
