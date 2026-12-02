@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - A Node parent that exits, or gets SIGINT or SIGTERM, during a Resource Monitor capture no longer leaves the app running (on macOS and Linux it ran detached). The parent still exits as it would have; a signal the host handles itself is left to the host.
+- Stopping Resource Monitor while it rewrites the session file no longer gives `rrm_bad_output`: the last complete session is written back.
 
 ## [0.1.0] - 2026-12-02
 

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { assertTokenUrl } from 'roku-rce';
 import { PerfError } from './errors.js';
@@ -209,6 +209,7 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     return new PerfError('rrm_exit', redact(`Resource Monitor exited (code ${exitCode}). ${errors || tail()}`), { exitCode: exitCode ?? undefined });
   };
   let flushed = false;
+  let good: string | undefined; // the last session text that parsed
 
   try {
     await until(seconds * 1000, () => false);
@@ -220,7 +221,7 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     await until(flushTimeoutMs, () => mtime(outFile) > deadline);
     flushed = mtime(outFile) > deadline;
     // RRM may still be writing; wait until the file parses (bounded) before stopping it.
-    if (flushed) await until(10_000, () => parses(outFile));
+    if (flushed) await until(10_000, () => (good = jsonText(outFile)) !== undefined);
     if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
     signal?.removeEventListener('abort', stop);
@@ -230,15 +231,19 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   }
 
   if (!existsSync(outFile)) throw new PerfError('rrm_no_output', `no session file written to ${outFile}. ${tail()}`);
-  const text = readFileSync(outFile, 'utf8');
+  let text = readFileSync(outFile, 'utf8');
   try { JSON.parse(text); } catch (e) {
-    throw new PerfError('rrm_bad_output', `session file is not valid JSON (stopped mid-write?): ${outFile}`, { cause: e });
+    // Stopping the app can land in the middle of a rewrite: put back the last complete session.
+    if (good === undefined) throw new PerfError('rrm_bad_output', `session file is not valid JSON (stopped mid-write?): ${outFile}`, { cause: e });
+    writeFileSync(outFile, good);
+    text = good;
   }
   return { path: outFile, bytes: Buffer.byteLength(text), flushed };
 }
 
-function parses(file: string): boolean {
-  try { JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; }
+/** The file's text if it holds valid JSON, else undefined. */
+function jsonText(file: string): string | undefined {
+  try { const t = readFileSync(file, 'utf8'); JSON.parse(t); return t; } catch { return undefined; }
 }
 
 const MAX_TIMER_MS = 2 ** 31 - 1;

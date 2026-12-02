@@ -63,6 +63,18 @@ test('captures, waits for the next flush after the duration, and returns valid J
   assert.ok(!seen.argv.join(' ').includes('secret-token'));
 });
 
+test('stopping the app mid-write still returns the last complete session', async () => {
+  for (let i = 0; i < 5; i++) {
+    const outFile = path.join(tmp(), 'session.json');
+    process.env.FAKE_RRM_MODE = 'midwrite';
+    try {
+      const r = await captureResourceMonitor({ target: rce, outFile, seconds: 0.2, command: [process.execPath, fake] });
+      assert.equal(r.flushed, true);
+      assert.equal(JSON.parse(readFileSync(outFile, 'utf8')).channel.id, 'dev');
+    } finally { delete process.env.FAKE_RRM_MODE; }
+  }
+});
+
 test('an early exit is an rrm_exit error with the exit code and a redacted message', async () => {
   const outFile = path.join(tmp(), 'session.json');
   process.env.FAKE_RRM_MODE = 'exit2';

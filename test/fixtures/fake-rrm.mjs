@@ -1,4 +1,4 @@
-// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave.
+// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite.
 import { writeFileSync } from 'node:fs';
 
 const args = Object.fromEntries(
@@ -41,9 +41,19 @@ if (mode === 'exit2') {
   process.exit(2);
 }
 console.error('Session started. Running...');
+if (mode === 'midwrite') {
+  // Mostly caught mid-write: valid JSON for ~2 ms, then a truncated copy for ~20 ms, over and over.
+  const full = JSON.stringify({ device: {}, channel: { id: args['channel-id'] }, metadata: {}, session: { live: {} } });
+  const loop = () => {
+    writeFileSync(args['output-file'], full);
+    setTimeout(() => { writeFileSync(args['output-file'], full.slice(0, 20)); setTimeout(loop, 20); }, 2);
+  };
+  setTimeout(loop, 300);
+} else {
 let n = 0;
 setInterval(() => {
   n++;
   if (mode === 'noflush') return;
   writeFileSync(args['output-file'], JSON.stringify({ device: {}, channel: { id: args['channel-id'] }, metadata: {}, session: { live: { ticks: n } } }));
 }, 100);
+}
