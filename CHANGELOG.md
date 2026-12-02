@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
 ### Added
 - `captureBsprof`: streams a BrightScript Profiler `.bsprof` from a LAN device or a Roku Cloud Emulator Cloud Device, and presses Home at the end so the device finishes the profile.
 - `withBsprof`: enables profiler streaming in a channel manifest.
@@ -11,3 +13,4 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 - The RCE token is sent only to https `rce.roku.com` URLs (roku-rce `assertTokenUrl`), also when Resource Monitor sends it; it never goes on a command line and is redacted from errors.
+- A fragment of the RCE token (a cut-off or partly printed token, or one split across stdout and stderr) is masked in Resource Monitor error messages too.

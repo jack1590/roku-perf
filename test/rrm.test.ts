@@ -87,6 +87,20 @@ test('a token cut by the log tail is still not leaked', async () => {
   } finally { delete process.env.FAKE_RRM_MODE; }
 });
 
+for (const mode of ['prefix', 'interleave']) {
+  test(`a token fragment in the app's output is not leaked (${mode})`, async () => {
+    const outFile = path.join(tmp(), 'session.json');
+    process.env.FAKE_RRM_MODE = mode;
+    try {
+      await assert.rejects(captureResourceMonitor({ target: rce, outFile, seconds: 5, command: [process.execPath, fake] }), (e: any) => {
+        assert.equal(e.code, 'rrm_exit');
+        assert.doesNotMatch(e.message, /secret|token/);
+        return true;
+      });
+    } finally { delete process.env.FAKE_RRM_MODE; }
+  });
+}
+
 test('a LAN run does not pass an inherited RCE token to the app', async () => {
   const outFile = path.join(tmp(), 'session.json');
   process.env.ROKU_CLOUD_EMULATOR_TOKEN = 'inherited';

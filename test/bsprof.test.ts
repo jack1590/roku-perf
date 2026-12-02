@@ -125,3 +125,7 @@ test('an unreachable device is a connect error', async () => {
 test('rejects a non-positive duration', async () => {
   await assert.rejects(captureBsprof({ target: { host: '127.0.0.1' }, out: outFile(), seconds: 0 }), { code: 'bad_option' });
 });
+
+test('rejects a zero connect timeout', async () => {
+  await assert.rejects(captureBsprof({ target: { host: '127.0.0.1' }, out: outFile(), connectTimeoutMs: 0 }), { code: 'bad_option' });
+});

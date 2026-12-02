@@ -131,8 +131,8 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     throw new PerfError('rrm_not_found', 'Roku Resource Monitor is not installed (or set ROKU_RRM_EXE to its executable)');
   }
   const secret = isRce(options.target) ? options.target.token : undefined;
-  // Redact before any slicing, so a cut can never leave a fragment of the token.
-  const redact = (s: string) => (secret ? s.split(secret).join('***') : s);
+  // Mask before any slicing; maskSecret also catches fragments (a cut-off or partly printed token).
+  const redact = (s: string) => (secret ? maskSecret(s, secret) : s);
 
   mkdirSync(path.dirname(outFile), { recursive: true });
   rmSync(outFile, { force: true });
@@ -145,11 +145,12 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     windowsHide: true,
     detached: process.platform !== 'win32',
   });
-  let log = '';
-  // Redacting the whole buffer each time: an unredacted (partial) token can only sit at the end.
-  const collect = (c: Buffer) => { log = redact(log + c.toString()).slice(-8_000); };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
+  // One raw buffer per stream, so a write on one can never split a token written on the other.
+  // Masked only when a message is built.
+  const logs = { out: '', err: '' };
+  child.stdout?.on('data', (c: Buffer) => { logs.out = (logs.out + c.toString()).slice(-8_000); });
+  child.stderr?.on('data', (c: Buffer) => { logs.err = (logs.err + c.toString()).slice(-8_000); });
+  const log = () => `${logs.out}\n${logs.err}`;
   let done = false;
   let exitCode: number | null = null;
   const exited = new Promise<void>((resolve, reject) => {
@@ -163,9 +164,9 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     const end = Date.now() + ms;
     while (Date.now() < end && !done && !cond()) await wait(100);
   };
-  const tail = () => redact(log).slice(-500);
+  const tail = () => redact(log()).slice(-500);
   const exitError = () => {
-    const errors = log.split(/\r?\n/).filter((l) => /^(Error|Warning):/.test(l)).join(' ');
+    const errors = log().split(/\r?\n/).filter((l) => /^(Error|Warning):/.test(l)).join(' ');
     return new PerfError('rrm_exit', redact(`Resource Monitor exited (code ${exitCode}). ${errors || tail()}`), { exitCode: exitCode ?? undefined });
   };
   let flushed = false;
@@ -198,3 +199,23 @@ function parses(file: string): boolean {
 }
 
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Masks the secret and every fragment of it at least `min` characters long (a cut-off or
+ * partly printed token), so no usable piece of it reaches an error message.
+ */
+function maskSecret(text: string, secret: string, min = 8): string {
+  const w = Math.min(min, secret.length);
+  if (!w) return text;
+  const hit = new Uint8Array(text.length);
+  for (let i = 0; i + w <= secret.length; i++) {
+    const piece = secret.slice(i, i + w);
+    for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) hit.fill(1, at, at + w);
+  }
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (!hit[i]) out += text[i];
+    else if (i === 0 || !hit[i - 1]) out += '***';
+  }
+  return out;
+}
