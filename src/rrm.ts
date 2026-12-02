@@ -37,6 +37,8 @@ export interface RrmCaptureOptions extends RrmOptions {
   command?: string[];
   /** How long to wait for a flush after `seconds`. Default 75000 (one 60 s backup cycle plus margin). */
   flushTimeoutMs?: number;
+  /** Aborts the capture: the app is killed and the call rejects with `PerfError('aborted')`. */
+  signal?: AbortSignal;
 }
 
 export interface RrmCaptureResult {

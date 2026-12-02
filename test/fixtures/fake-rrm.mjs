@@ -9,6 +9,7 @@ const args = Object.fromEntries(
 );
 const mode = process.env.FAKE_RRM_MODE ?? 'ok';
 writeFileSync(`${args['output-file']}.argv.json`, JSON.stringify({
+  pid: process.pid,
   argv: process.argv.slice(2),
   tokenFromEnv: process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? null,
 }));
