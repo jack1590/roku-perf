@@ -34,7 +34,10 @@ const target = { host: '192.168.1.50' };
 const prof = await captureBsprof({ target, out: 'out/run.bsprof', seconds: 60 });
 // { path, bytes, endedBy: 'device', homeStatus: 200 }
 
-// 4. Resource Monitor session (relaunch the channel first: step 3 exited it).
+// 4. Relaunch the dev channel (step 3 exited it), give it a few seconds, then capture a Resource Monitor session.
+await fetch('http://192.168.1.50:8060/launch/dev', { method: 'POST' });
+// RCE: POST `${instanceUrl}/api/v0/ports/8060/http/launch/dev` with `Authorization: Bearer <token>`
+await new Promise((r) => setTimeout(r, 5000));
 const rrm = await captureResourceMonitor({ target, outFile: 'out/session.json', seconds: 120, panels: ['cpu', 'memory'] });
 // { path, bytes, flushed: true }
 ```

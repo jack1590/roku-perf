@@ -5,7 +5,9 @@
 //   RCE: ROKU_RCE_TOKEN=... ROKU_PERF_RCE_DEVICE=<id or exact name> npm run live
 //
 // Optional: ROKU_PERF_SKIP_RRM=1 (no Resource Monitor installed), ROKU_PERF_OUT=out
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { parseBsprof, buildHeaderInfo, buildParseStats } from 'bsprof-cli';
 import { RceClient, assertTokenUrl } from 'roku-rce';
 import { captureBsprof, captureResourceMonitor, findResourceMonitor } from '../dist/index.js';
 
@@ -36,12 +38,32 @@ const launch = async () => {
 
 const b = await captureBsprof({ target, out: path.join(out, 'live.bsprof'), seconds: 20 });
 console.log('bsprof', b);
-if (b.endedBy !== 'device' || b.bytes === 0) process.exitCode = 1;
+const profile = parseBsprof(readFileSync(b.path));
+const { duration } = buildHeaderInfo(profile);
+const { errors, entries } = buildParseStats(profile);
+console.log('bsprof parse', { duration, entries, errors });
+if (b.endedBy !== 'device' || b.bytes === 0 || errors !== 0 || !(duration > 0)) process.exitCode = 1;
+
+// Session JSON key for each panel (session.live), from Resource Monitor 5.1.0 output.
+const PANEL_KEYS = {
+  memory: 'channel_system_memory_usage',
+  graphics_memory: 'channel_graphics_memory_usage',
+  cpu: 'channel_cpu_usage',
+  scenegraph_nodes: 'channel_graph_metrics',
+  frame_rate: 'graphics_rendering_frame_rate',
+  registry_usage: 'registry_usage',
+  sgrendezvous: 'sgrendezvous',
+  object_byte_count: 'bs_objects',
+};
 
 if (process.env.ROKU_PERF_SKIP_RRM !== '1') {
   if (!findResourceMonitor()) throw new Error('Resource Monitor not found; set ROKU_RRM_EXE or ROKU_PERF_SKIP_RRM=1');
   await launch();
-  const r = await captureResourceMonitor({ target, outFile: path.join(out, 'live-rrm.json'), seconds: 30 });
+  const panels = Object.keys(PANEL_KEYS);
+  const r = await captureResourceMonitor({ target, outFile: path.join(out, 'live-rrm.json'), seconds: 30, panels });
   console.log('rrm', r);
-  if (!r.flushed) process.exitCode = 1;
+  const live = JSON.parse(readFileSync(r.path, 'utf8')).session?.live ?? {};
+  const missing = panels.filter((p) => !(live[PANEL_KEYS[p]]?.length > 0));
+  console.log('rrm panels missing', missing);
+  if (!r.flushed || missing.length) process.exitCode = 1;
 }

@@ -53,6 +53,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "bsprof-cli": "^1.0.0",
     "typescript": "^7.0.2"
   }
 }
