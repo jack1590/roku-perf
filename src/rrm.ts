@@ -120,10 +120,12 @@ function killTree(pid: number): void {
 const live = new Set<number>();
 const killLive = () => { for (const pid of live) killTree(pid); live.clear(); };
 const onSignal = (signal: NodeJS.Signals) => {
+  // Another listener owns this signal and may keep running; the exit hook still covers its process.exit().
+  if (process.listenerCount(signal) > 1) return;
   killLive();
   unhook();
   // Listening turned off Node's default action; re-raise so the parent still exits as it would have.
-  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+  process.kill(process.pid, signal);
 };
 function unhook(): void {
   process.off('exit', killLive);
@@ -181,7 +183,8 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   let done = false;
   let exitCode: number | null = null;
   const exited = new Promise<void>((resolve, reject) => {
-    child.on('exit', (code) => { done = true; exitCode = code; resolve(); });
+    // Off the live list at once, so a parent exit never kills a pid that may be reused.
+    child.on('exit', (code) => { done = true; exitCode = code; if (child.pid) live.delete(child.pid); resolve(); });
     child.on('error', (e) => { done = true; reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })); });
   });
   exited.catch(() => {});
@@ -206,6 +209,7 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   try {
     await until(seconds * 1000, () => false);
     await Promise.race([exited, wait(0)]); // surface a spawn error
+    await until(0, () => true); // an abort that landed during the race wins over the exit it caused
     if (done) throw exitError();
 
     const deadline = Date.now();
