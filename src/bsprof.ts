@@ -49,6 +49,7 @@ export async function captureBsprof(options: BsprofCaptureOptions): Promise<Bspr
   for (const [k, v] of Object.entries({ closeTimeoutMs, connectTimeoutMs })) {
     if (!(Number.isFinite(v) && v >= 0 && v <= MAX_TIMER_MS)) throw new PerfError('bad_option', `${k} must be 0..${MAX_TIMER_MS}, got ${v}`);
   }
+  if (connectTimeoutMs === 0) throw new PerfError('bad_option', 'connectTimeoutMs must be > 0');
   const out = path.resolve(options.out);
 
   const url = portUrl(target, PROFILER_PORT, PROFILER_PATH);
