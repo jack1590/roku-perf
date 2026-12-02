@@ -210,11 +210,21 @@ test('a parent that exits mid-capture leaves no Resource Monitor running', async
 });
 
 test('a parent sent SIGTERM mid-capture kills the app and still exits', async () => {
-  // Emitted in-process: on Windows an external SIGTERM terminates without running handlers.
-  const { signal, pid } = await parentDoing("process.emit('SIGTERM', 'SIGTERM');");
+  // On Windows a real SIGTERM terminates without running handlers, so there it is emitted in-process.
+  const { signal, pid } = await parentDoing(process.platform === 'win32' ? "process.emit('SIGTERM', 'SIGTERM');" : "process.kill(process.pid, 'SIGTERM');");
   if (process.platform !== 'win32') assert.equal(signal, 'SIGTERM');
   assert.ok(pid > 0);
   try {
     assert.ok(await waitFor(() => !alive(pid)), `fake ${pid} outlived its parent`);
   } finally { if (alive(pid)) process.kill(pid); }
+});
+
+test('a SIGTERM the host handles itself leaves the capture running', async () => {
+  const hostHandler = () => {};
+  process.on('SIGTERM', hostHandler);
+  try {
+    const run = captureResourceMonitor({ target: lan, outFile: path.join(tmp(), 'session.json'), seconds: 0.3, command: [process.execPath, fake] });
+    process.emit('SIGTERM', 'SIGTERM');
+    assert.equal((await run).flushed, true);
+  } finally { process.off('SIGTERM', hostHandler); }
 });
