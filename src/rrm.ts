@@ -135,7 +135,8 @@ const mtime = (p: string) => { try { return statSync(p).mtimeMs; } catch { retur
 
 function killTree(pid: number): void {
   if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
+  // A detached child leads its own group. Never fall back to the bare pid: once the group is gone, it may be reused.
+  else { try { process.kill(-pid, 'SIGKILL'); } catch { /* group gone */ } }
 }
 
 /**
@@ -245,7 +246,7 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     try { process.kill(-pid, 'SIGTERM'); } catch { return stop(); }
     // Wait for the whole group, not the leader: xvfb-run exits before Xvfb has removed its lock.
     const end = Date.now() + graceMs;
-    while (groupAlive(pid) && Date.now() < end) await wait(50);
+    while (groupAlive(pid) && Date.now() < end && !signal?.aborted) await wait(50);
     if (groupAlive(pid)) stop();
   };
   if (child.pid) track(child.pid);
@@ -278,11 +279,13 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     if (flushed) await until(10_000, () => (good = jsonText(outFile)) !== undefined);
     if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
-    signal?.removeEventListener('abort', stop);
+    // The abort listener stays on through the grace period: an abort there kills at once.
     if (signal?.aborted) stop(); else await stopGently();
+    signal?.removeEventListener('abort', stop);
     if (child.pid) live.delete(child.pid);
     if (!live.size) unhook();
   }
+  if (signal?.aborted) throw new PerfError('aborted', 'Resource Monitor capture aborted while stopping the app');
 
   if (!existsSync(outFile)) throw new PerfError('rrm_no_output', `no session file written to ${outFile}. ${tail()}`);
   let text = readFileSync(outFile, 'utf8');
