@@ -229,11 +229,13 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     const pid = child.pid;
     if (done || !pid || process.platform === 'win32') return stop();
     try { process.kill(-pid, 'SIGTERM'); } catch { return stop(); }
+    // Wait for the whole group, not the leader: xvfb-run exits before Xvfb has removed its lock.
+    // A group id stays taken while any member lives, so signalling it cannot hit a reused id.
+    const groupAlive = () => { try { process.kill(-pid, 0); return true; } catch (e: any) { return e.code === 'EPERM'; } };
     const end = Date.now() + graceMs;
-    while (!done && Date.now() < end) await wait(50);
+    while (groupAlive() && Date.now() < end) await wait(50);
     stop();
-    // The group leader (xvfb-run) can exit before Xvfb does. A group id stays taken while any member lives.
-    try { process.kill(-pid, 'SIGKILL'); } catch { /* group already gone */ }
+    if (groupAlive()) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone meanwhile */ } }
   };
   if (child.pid) track(child.pid);
   signal?.addEventListener('abort', stop, { once: true });
