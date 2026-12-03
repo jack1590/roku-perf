@@ -135,8 +135,9 @@ const mtime = (p: string) => { try { return statSync(p).mtimeMs; } catch { retur
 
 function killTree(pid: number): void {
   if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  // A detached child leads its own group. Never fall back to the bare pid: once the group is gone, it may be reused.
-  else { try { process.kill(-pid, 'SIGKILL'); } catch { /* group gone */ } }
+  // A detached child leads its own group. Signal it only while a member lives: an empty group's id,
+  // like the bare pid, may be reused. Every kill (stop, killLive, stopGently) goes through here.
+  else if (groupAlive(pid)) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone meanwhile */ } }
 }
 
 /**
