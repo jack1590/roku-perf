@@ -200,6 +200,45 @@ test('an abort mid-capture kills the app right away and rejects with aborted', a
   } finally { if (alive(pid)) process.kill(pid); }
 });
 
+test('a finished capture stops the app with SIGTERM first, so it can clean up (Xvfb removes its lock)', { skip: process.platform === 'win32' }, async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  const r = await captureResourceMonitor({ target: lan, outFile, seconds: 0.3, command: [process.execPath, fake] });
+  assert.equal(r.flushed, true);
+  assert.ok(await waitFor(() => existsSync(`${outFile}.term`), 2_000), 'the app never saw SIGTERM');
+});
+
+test('an app that ignores SIGTERM is killed after the grace period', { skip: process.platform === 'win32' }, async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'stubborn';
+  try {
+    const started = Date.now();
+    const r = await captureResourceMonitor({ target: lan, outFile, seconds: 0.3, command: [process.execPath, fake] });
+    assert.equal(r.flushed, true);
+    assert.ok(Date.now() - started < 6_000, 'grace period too long');
+    const pid = fakePid(outFile);
+    try {
+      assert.ok(await waitFor(() => !alive(pid), 1_000), `fake ${pid} still running`);
+    } finally { if (alive(pid)) process.kill(pid, 'SIGKILL'); }
+  } finally { delete process.env.FAKE_RRM_MODE; }
+});
+
+test('a missing xvfb-run says how to fix it', { skip: process.platform !== 'linux' }, async () => {
+  const saved = { ROKU_RRM_EXE: process.env.ROKU_RRM_EXE, DISPLAY: process.env.DISPLAY, PATH: process.env.PATH };
+  process.env.ROKU_RRM_EXE = '/nonexistent/roku_resource_monitor';
+  delete process.env.DISPLAY;
+  process.env.PATH = tmp(); // no xvfb-run on it
+  try {
+    await assert.rejects(
+      captureResourceMonitor({ target: lan, outFile: path.join(tmp(), 's.json'), seconds: 0.1 }),
+      (e: any) => e.code === 'rrm_not_found' && /install xvfb|set DISPLAY/.test(e.message),
+    );
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
+
 test('an already-aborted signal rejects before the app is spawned', async () => {
   const outFile = path.join(tmp(), 'session.json');
   await assert.rejects(

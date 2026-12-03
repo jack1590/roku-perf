@@ -1,4 +1,4 @@
-// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite.
+// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite | stubborn.
 import { writeFileSync } from 'node:fs';
 
 const args = Object.fromEntries(
@@ -40,6 +40,12 @@ if (mode === 'exit2') {
   console.error('Error: This device is in limited mode, you can\'t use this tool with it. token=' + (process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? ''));
   process.exit(2);
 }
+// Like Xvfb removing its lock file: proof that the caller let the app clean up. stubborn ignores SIGTERM.
+process.on('SIGTERM', () => {
+  if (mode === 'stubborn') return;
+  writeFileSync(`${args['output-file']}.term`, '');
+  process.exit(0);
+});
 console.error('Session started. Running...');
 if (mode === 'midwrite') {
   // Mostly caught mid-write: valid JSON for ~2 ms, then a truncated copy for ~20 ms, over and over.
