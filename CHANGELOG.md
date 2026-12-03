@@ -4,12 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
 ### Added
 - Resource Monitor on Linux: `findResourceMonitor` finds `LINUX_RRM_EXE` (`/opt/roku-resource-monitor/roku_resource_monitor`), and the new `resourceMonitorCommand` runs it with `--no-sandbox --disable-gpu`, under `xvfb-run -a` when there is no display. `captureResourceMonitor` uses it by default.
 
 ### Changed
 - On Linux, a `ROKU_RRM_EXE` app now gets `--no-sandbox --disable-gpu`, and runs under `xvfb-run -a` when `DISPLAY` is unset. Pass `command` to run it exactly as given.
-- On macOS and Linux, a finished capture stops Resource Monitor with SIGTERM, then SIGKILL after 2 s, instead of SIGKILL at once. An abort still kills at once.
+- On macOS and Linux, a finished capture stops Resource Monitor with SIGTERM to its process group, then SIGKILLs whatever still runs after 2 s, instead of SIGKILL at once. An abort still kills at once.
 
 ## [0.2.0] - 2026-12-02
 
