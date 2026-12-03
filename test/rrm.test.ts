@@ -181,6 +181,10 @@ async function waitFor(cond: () => boolean, ms = 5_000): Promise<boolean> {
   return cond();
 }
 /** The fake's pid, once it has started (0 before). */
+/** The fake's helper pid, or 0 if it never wrote one (so a cleanup can't hide the real failure). */
+const helperPid = (outFile: string): number => {
+  try { return Number(readFileSync(`${outFile}.helper-term.pid`, 'utf8')); } catch { return 0; }
+};
 const fakePid = (outFile: string): number => {
   try { return JSON.parse(readFileSync(`${outFile}.argv.json`, 'utf8')).pid; } catch { return 0; }
 };
@@ -225,7 +229,7 @@ test('a leader that exits on its own still gets its group stopped', { skip: proc
     assert.ok(await waitFor(() => existsSync(`${outFile}.helper-term`), 2_000), 'the orphaned helper never got SIGTERM');
   } finally {
     delete process.env.FAKE_RRM_MODE;
-    const helper = Number(readFileSync(`${outFile}.helper-term.pid`, 'utf8'));
+    const helper = helperPid(outFile);
     if (helper && alive(helper)) process.kill(helper, 'SIGKILL');
   }
 });
@@ -347,7 +351,8 @@ test('a parent that exits after the leader died still kills the rest of its grou
     outFile = r.outFile;
     assert.equal(r.code, 3);
   } finally { delete process.env.FAKE_RRM_MODE; }
-  const helper = Number(readFileSync(`${outFile}.helper-term.pid`, 'utf8'));
+  const helper = helperPid(outFile);
+  assert.ok(helper > 0, 'the helper never started');
   try {
     assert.ok(await waitFor(() => !alive(helper)), `helper ${helper} outlived its parent`);
   } finally { if (alive(helper)) process.kill(helper, 'SIGKILL'); }
