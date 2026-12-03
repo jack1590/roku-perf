@@ -230,6 +230,23 @@ test('a leader that exits on its own still gets its group stopped', { skip: proc
   }
 });
 
+test('an abort during the SIGTERM grace period kills at once and rejects with aborted', { skip: process.platform === 'win32' }, async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'stubborn';
+  const ac = new AbortController();
+  try {
+    const started = Date.now();
+    const run = captureResourceMonitor({ target: lan, outFile, seconds: 0.3, command: [process.execPath, fake], signal: ac.signal });
+    run.catch(() => {});
+    await sleep(1_000); // the capture is done (~0.4 s); the app is in its 2 s grace period
+    ac.abort();
+    await assert.rejects(run, { code: 'aborted' });
+    assert.ok(Date.now() - started < 1_800, `abort waited out the grace period (${Date.now() - started} ms)`);
+    const pid = fakePid(outFile);
+    try { assert.ok(await waitFor(() => !alive(pid), 1_000), `fake ${pid} still running`); } finally { if (alive(pid)) process.kill(pid, 'SIGKILL'); }
+  } finally { delete process.env.FAKE_RRM_MODE; }
+});
+
 test('an app that ignores SIGTERM is killed after the grace period', { skip: process.platform === 'win32' }, async () => {
   const outFile = path.join(tmp(), 'session.json');
   process.env.FAKE_RRM_MODE = 'stubborn';
