@@ -33,7 +33,7 @@ export interface RrmOptions {
 export interface RrmCaptureOptions extends RrmOptions {
   /** Requested capture length. The run lasts until the next session flush after it (RRM flushes every 60 s). */
   seconds: number;
-  /** Executable plus leading args. Default: `findResourceMonitor()`. */
+  /** Executable plus leading args, run as given. Default: `resourceMonitorCommand(findResourceMonitor())`. */
   command?: string[];
   /** How long to wait for a flush after `seconds`. Default 75000 (one 60 s backup cycle plus margin). */
   flushTimeoutMs?: number;
@@ -74,12 +74,20 @@ export function rrmArgs(options: RrmOptions): { args: string[]; env: Record<stri
   return { args, env: isRce(target) ? { ROKU_CLOUD_EMULATOR_TOKEN: target.token } : {} };
 }
 
+/** Where Linux setups extract Roku's `roku-resource-monitor-linux-x64.tar.gz`. */
+export const LINUX_RRM_EXE = '/opt/roku-resource-monitor/roku_resource_monitor';
+
 /**
  * Path of the installed Resource Monitor: `ROKU_RRM_EXE`, else the newest Squirrel `app-*`
- * install on Windows, else the macOS app bundle. Undefined when none is found.
+ * install on Windows, the macOS app bundle, or `linuxExe` on Linux. Undefined when none is found.
  */
-export function findResourceMonitor(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+export function findResourceMonitor(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  linuxExe: string = LINUX_RRM_EXE,
+): string | undefined {
   if (env.ROKU_RRM_EXE) return env.ROKU_RRM_EXE;
+  if (platform === 'linux') return existsSync(linuxExe) ? linuxExe : undefined;
   if (platform === 'win32' && env.LOCALAPPDATA) {
     const base = path.join(env.LOCALAPPDATA, 'roku_resource_monitor');
     if (!existsSync(base)) return undefined;
@@ -93,11 +101,25 @@ export function findResourceMonitor(env: NodeJS.ProcessEnv = process.env, platfo
     return undefined;
   }
   if (platform === 'darwin') {
-    // ponytail: bundle name inferred from productName, not checked on a Mac; set ROKU_RRM_EXE if it differs.
+    // Checked 2026-12-03 on a Mac with Resource Monitor 4.2.18: the bundle's executable has this name.
     const exe = '/Applications/roku-resource-monitor.app/Contents/MacOS/roku-resource-monitor';
     return existsSync(exe) ? exe : undefined;
   }
   return undefined;
+}
+
+/**
+ * The command that runs `exe` headless. The Linux build is an Electron app: it needs
+ * `--no-sandbox` (a tarball install has no setuid sandbox helper), and a virtual display when none is set.
+ */
+export function resourceMonitorCommand(
+  exe: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform !== 'linux') return [exe];
+  const app = [exe, '--no-sandbox', '--disable-gpu'];
+  return env.DISPLAY ? app : ['xvfb-run', '-a', ...app];
 }
 
 function cmpVersion(a: string, b: string): number {
@@ -113,10 +135,25 @@ const mtime = (p: string) => { try { return statSync(p).mtimeMs; } catch { retur
 
 function killTree(pid: number): void {
   if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
+  // A detached child leads its own group. Signal it only while a member lives: an empty group's id,
+  // like the bare pid, may be reused. Every SIGKILL goes through here; stopGently's SIGTERM has its own check.
+  else if (groupAlive(pid)) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone meanwhile */ } }
 }
 
-/** Live Resource Monitor pids. A detached child outlives its parent, so the parent kills them on its way out. */
+/**
+ * True while any process of the group led by `pid` lives (POSIX). A group id stays taken while it
+ * has a member, so signalling a live group can never hit a reused id. Always false on Windows.
+ */
+function groupAlive(pid: number): boolean {
+  if (process.platform === 'win32') return false;
+  try { process.kill(-pid, 0); return true; } catch (e: any) { return e.code === 'EPERM'; }
+}
+
+/**
+ * Live Resource Monitor process groups, by leader pid. A detached child outlives its parent, so the
+ * parent kills them on its way out. A group stays listed after its leader exits while other members live
+ * (xvfb-run exits before Xvfb).
+ */
 const live = new Set<number>();
 // Not `live.size`: a pid leaves `live` when its app exits, before that capture unhooks in `finally`.
 let hooked = false;
@@ -157,7 +194,8 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   }
   const outFile = path.resolve(options.outFile);
   const { args, env } = rrmArgs({ ...options, outFile });
-  const command = options.command ?? [findResourceMonitor() ?? ''];
+  const exe = options.command ? undefined : findResourceMonitor();
+  const command = options.command ?? (exe ? resourceMonitorCommand(exe) : ['']);
   if (!command[0]) {
     throw new PerfError('rrm_not_found', 'Roku Resource Monitor is not installed (or set ROKU_RRM_EXE to its executable)');
   }
@@ -187,13 +225,31 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   let done = false;
   let exitCode: number | null = null;
   const exited = new Promise<void>((resolve, reject) => {
-    // Off the live list at once, so a parent exit never kills a pid that may be reused.
-    child.on('exit', (code) => { done = true; exitCode = code; if (child.pid) live.delete(child.pid); resolve(); });
-    child.on('error', (e) => { done = true; reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })); });
+    // Off the live list once its whole group is gone, so a parent exit never kills a pid that may be reused.
+    child.on('exit', (code) => { done = true; exitCode = code; if (child.pid && !groupAlive(child.pid)) live.delete(child.pid); resolve(); });
+    child.on('error', (e) => {
+      done = true;
+      const hint = command[0] === 'xvfb-run' ? ' (install xvfb, or set DISPLAY to a running X server)' : '';
+      reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}${hint}`, { cause: e }));
+    });
   });
   exited.catch(() => {});
-  /** Kills the app once, if it is still running. */
-  const stop = () => { if (!done && child.pid && live.delete(child.pid)) killTree(child.pid); };
+  /** Kills the app's process tree once, while it (or the rest of its group) still runs. */
+  const stop = () => { if (child.pid && live.delete(child.pid)) killTree(child.pid); };
+  /**
+   * SIGTERMs the process group first, so the app and Xvfb can clean up (Xvfb removes its
+   * display lock), then SIGKILLs what is left after `graceMs`. Windows has no SIGTERM: kill at once.
+   */
+  const stopGently = async (graceMs = 2_000) => {
+    const pid = child.pid;
+    if (!pid || process.platform === 'win32' || !groupAlive(pid)) return stop();
+    // Also when the leader has exited on its own: the rest of its group gets the same chance.
+    try { process.kill(-pid, 'SIGTERM'); } catch { return stop(); }
+    // Wait for the whole group, not the leader: xvfb-run exits before Xvfb has removed its lock.
+    const end = Date.now() + graceMs;
+    while (groupAlive(pid) && Date.now() < end && !signal?.aborted) await wait(50);
+    if (groupAlive(pid)) stop();
+  };
   if (child.pid) track(child.pid);
   signal?.addEventListener('abort', stop, { once: true });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -224,11 +280,13 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     if (flushed) await until(10_000, () => (good = jsonText(outFile)) !== undefined);
     if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
+    // The abort listener stays on through the grace period: an abort there kills at once.
+    if (signal?.aborted) stop(); else await stopGently();
     signal?.removeEventListener('abort', stop);
-    stop();
     if (child.pid) live.delete(child.pid);
     if (!live.size) unhook();
   }
+  if (signal?.aborted) throw new PerfError('aborted', 'Resource Monitor capture aborted while stopping the app');
 
   if (!existsSync(outFile)) throw new PerfError('rrm_no_output', `no session file written to ${outFile}. ${tail()}`);
   let text = readFileSync(outFile, 'utf8');

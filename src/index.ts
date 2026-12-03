@@ -11,6 +11,8 @@ export {
 export {
   captureResourceMonitor,
   findResourceMonitor,
+  resourceMonitorCommand,
+  LINUX_RRM_EXE,
   rrmArgs,
   RRM_PANELS,
   type RrmPanel,

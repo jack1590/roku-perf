@@ -61,3 +61,87 @@ jobs:
         run: |
           v=$(node -p "require('./package.json').version")
           grep -qE "^## \[($v|Unreleased)\]" CHANGELOG.md || { echo "CHANGELOG.md has no section for $v or [Unreleased]"; exit 1; }
+
+  # Runs Roku's real Linux build through the library's default command, so a change in the tarball
+  # or in what Electron needs on a display-less runner shows up here. Never starts an RCE Run.
+  # The download is Roku's own Apache-2.0 tool, run on a throwaway runner without repo credentials
+  # (see AGENTS.md "Downloaded artifacts"). Not pinned to a hash on purpose: the job tracks Roku's latest.
+  rrm-linux:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install Roku Resource Monitor (Linux)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb dbus-x11 libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+          mkdir -p "$RUNNER_TEMP/rrm-dl"
+          curl -fsSL -o "$RUNNER_TEMP/rrm-dl/rrm.tar.gz" https://devtools.web.roku.com/roku-resource-monitor/app/roku-resource-monitor-linux-x64.tar.gz
+          sudo mkdir -p /opt/roku-resource-monitor
+          sudo tar -xzf "$RUNNER_TEMP/rrm-dl/rrm.tar.gz" --strip-components=1 -C /opt/roku-resource-monitor
+      - name: The default command starts the real app headless
+        run: |
+          node --input-type=module -e "
+            import { spawnSync } from 'node:child_process';
+            import { findResourceMonitor, resourceMonitorCommand } from './dist/index.js';
+            const exe = findResourceMonitor();
+            if (!exe) throw new Error('findResourceMonitor() found nothing');
+            const [cmd, ...args] = resourceMonitorCommand(exe);
+            const r = spawnSync(cmd, [...args, '--help'], { encoding: 'utf8', timeout: 60000 });
+            const out = (r.stdout ?? '') + (r.stderr ?? '');
+            console.log(out.slice(0, 2000));
+            if (!out.includes('--headless')) throw new Error('help text does not mention --headless (status ' + r.status + ')');
+          "
+      - name: A capture against an unreachable device ends and leaves no process or display lock
+        run: |
+          ls /tmp/.X*-lock 2>/dev/null | sort > "$RUNNER_TEMP/locks-before" || true
+          node --input-type=module -e "
+            import { captureResourceMonitor } from './dist/index.js';
+            try {
+              await captureResourceMonitor({ target: { host: '192.0.2.1' }, outFile: process.env.RUNNER_TEMP + '/s.json', seconds: 10, flushTimeoutMs: 5000 });
+              console.log('captured (unexpected, but the app ran)');
+            } catch (e) {
+              console.log('ended with', e.code + ':', e.message.slice(0, 300));
+              if (e.code === 'rrm_not_found') process.exit(1);
+            }
+          "
+          sleep 1
+          if pgrep -fa 'Xvfb|roku_resource_monitor'; then echo 'left running'; exit 1; fi
+          ls /tmp/.X*-lock 2>/dev/null | sort > "$RUNNER_TEMP/locks-after" || true
+          diff "$RUNNER_TEMP/locks-before" "$RUNNER_TEMP/locks-after" || { echo 'display lock left behind'; exit 1; }
+      # The app gives up on 192.0.2.1 after about 5 s, so a 2 s capture with a 1 s flush wait is still
+      # running when the library stops it: this exercises the SIGTERM-the-group path under real Xvfb.
+      - name: A capture the library stops while the app runs leaves no process or display lock
+        run: |
+          ls /tmp/.X*-lock 2>/dev/null | sort > "$RUNNER_TEMP/locks-before" || true
+          node --input-type=module -e "
+            import { spawnSync } from 'node:child_process';
+            import { captureResourceMonitor, LINUX_RRM_EXE } from './dist/index.js';
+            // Match by process name and install path: a pattern would also match this script's own argv.
+            const alive = (args) => spawnSync('pgrep', args).status === 0;
+            let during = {};
+            setTimeout(() => { during = { xvfb: alive(['-x', 'Xvfb']), app: alive(['-f', LINUX_RRM_EXE]) }; }, 1500);
+            try {
+              const r = await captureResourceMonitor({ target: { host: '192.0.2.1' }, outFile: process.env.RUNNER_TEMP + '/s2.json', seconds: 2, flushTimeoutMs: 1000 });
+              console.log('returned', r);
+            } catch (e) {
+              console.log('ended with', e.code + ':', e.message.slice(0, 300));
+              if (e.code === 'rrm_exit' || e.code === 'rrm_not_found') { console.log('the app was not stopped by the library'); process.exit(1); }
+            }
+            console.log('running at 1.5 s:', during);
+            if (!during.xvfb || !during.app) { console.log('Xvfb and the app were not both running'); process.exit(1); }
+          "
+          sleep 1
+          if pgrep -fa 'Xvfb|roku_resource_monitor'; then echo 'left running'; exit 1; fi
+          ls /tmp/.X*-lock 2>/dev/null | sort > "$RUNNER_TEMP/locks-after" || true
+          diff "$RUNNER_TEMP/locks-before" "$RUNNER_TEMP/locks-after" || { echo 'display lock left behind'; exit 1; }

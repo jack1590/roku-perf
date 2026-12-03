@@ -15,7 +15,7 @@ Agents, CI jobs and scripts can then capture profiles without anyone clicking th
 npm install roku-perf
 ```
 
-Node 22 or later (the version CI tests). The Resource Monitor capture also needs Roku Resource Monitor installed (Windows or macOS).
+Node 22 or later (the version CI tests). The Resource Monitor capture also needs Roku Resource Monitor installed (Windows, macOS or Linux).
 
 ## Quick start
 
@@ -79,13 +79,21 @@ const rrm = await captureResourceMonitor({ target, outFile: 'out/session.json', 
 | `channelId` | Default `dev` |
 | `panels` | Subset of `RRM_PANELS`: `memory`, `graphics_memory`, `cpu`, `scenegraph_nodes`, `frame_rate`, `registry_usage`, `sgrendezvous`, `object_byte_count`. Default all |
 | `pollingIntervalSec` | 1 to 10. Default 1 |
-| `command` | Executable and leading args. Default `findResourceMonitor()` |
+| `command` | Executable and leading args. Default `resourceMonitorCommand(findResourceMonitor())` |
 | `flushTimeoutMs` | Default 75000 |
 | `signal` | `AbortSignal` to stop early: the app's process tree is killed and the call rejects with `aborted` |
 
 **How long a run takes.** Headless Resource Monitor writes `outFile` only on a 60 s backup timer and does no final save when stopped. So `captureResourceMonitor` waits for the first flush after `seconds`, then stops the app. A run takes `seconds` plus up to `flushTimeoutMs` (75 s by default), and the file covers whole 60 s blocks. `flushed: false` means no flush landed after `seconds` (the file holds an earlier one, if any).
 
-**Finding the app.** `findResourceMonitor()` checks `ROKU_RRM_EXE`, then the newest `%LOCALAPPDATA%\roku_resource_monitor\app-*\roku-resource-monitor.exe` on Windows, then `/Applications/roku-resource-monitor.app` on macOS (not yet checked on a Mac).
+**Finding the app.** `findResourceMonitor()` checks `ROKU_RRM_EXE`, then the newest `%LOCALAPPDATA%\roku_resource_monitor\app-*\roku-resource-monitor.exe` on Windows, then `/Applications/roku-resource-monitor.app` on macOS, then `LINUX_RRM_EXE` (`/opt/roku-resource-monitor/roku_resource_monitor`) on Linux.
+
+**Linux.** Roku ships a headless-ready Linux build. `resourceMonitorCommand(exe)` adds `--no-sandbox --disable-gpu`, and wraps the app in `xvfb-run -a` when `DISPLAY` is unset. At the end of a capture the app gets SIGTERM, then SIGKILL after 2 s, so Xvfb can remove its display lock. For full control (your own wrapper, a stale `DISPLAY`), pass `command`. Install it once, for example on an `ubuntu-24.04` CI runner (Roku's docs give the URL as `…-linux64.tar.gz`, which answers 404):
+
+```sh
+sudo apt-get install -y xvfb dbus-x11 libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+mkdir -p rrm-dl && curl -fsSL -o rrm-dl/rrm.tar.gz https://devtools.web.roku.com/roku-resource-monitor/app/roku-resource-monitor-linux-x64.tar.gz
+sudo mkdir -p /opt/roku-resource-monitor && sudo tar -xzf rrm-dl/rrm.tar.gz --strip-components=1 -C /opt/roku-resource-monitor
+```
 
 **Limited mode.** Resource Monitor refuses a device whose `ecp-setting-mode` is `limited` (the RCE default): `rrm_exit` with exit code 2. On the device: Settings > System > Advanced system settings > Control by mobile apps > Network access > Permissive. On RCE, save a Snapshot afterwards so later Runs keep it.
 

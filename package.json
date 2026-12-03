@@ -1,6 +1,6 @@
 {
   "name": "roku-perf",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Headless Roku performance capture: BrightScript Profiler (.bsprof) streams and Roku Resource Monitor sessions, on LAN devices and Roku Cloud Emulator",
   "type": "module",
   "main": "./dist/index.js",

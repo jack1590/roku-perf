@@ -64,7 +64,7 @@ npm run live           # scripts/live-smoke.mjs against a device already running
 - **RCE token:** only ever sent after roku-rce's `assertTokenUrl` passes (https, `rce.roku.com`, port 443), never on a command line, and redacted from every error message. A test covers each new place the token goes.
 - **RCE costs:** a Cloud Device Run bills per minute. Tests never start one; `npm run live` only uses a Run that is already up. Ask the owner before starting a Run.
 - **No exhaustion payloads:** never write or quote CPU- or memory-exhaustion inputs. Use work counters on small N.
-- **Downloaded artifacts are untrusted:** each goes in its own empty directory and is never executed. Python that reads them runs with `-I`.
+- **Downloaded artifacts are untrusted:** each goes in its own empty directory and is never executed. Python that reads them runs with `-I`. One exception: the CI `rrm-linux` job runs Roku's official Resource Monitor tarball (Apache 2.0) on a throwaway runner, with `persist-credentials: false` and a read-only token.
 - **Dependencies:** check the stdlib and the existing dependencies first. A new one needs a reason in the PR.
 - **Tests:** snapshot tests for output, plain asserts for structural invariants. Never accept a snapshot change without reading the diff.
 - **Known shortcuts:** mark them with a `// ponytail:` comment that names the limit and the upgrade path.
@@ -82,5 +82,6 @@ npm run live           # scripts/live-smoke.mjs against a device already running
 
 - **Line endings:** `.gitattributes` forces LF on text files.
 - **CI:** GitHub Actions runs build, test and lint on ubuntu and windows (Windows because the Resource Monitor driver ships there), plus a CHANGELOG version check on PRs. Docs-only PRs skip the test jobs.
+- **`rrm-linux` job:** on `ubuntu-24.04`, installs Roku's Linux Resource Monitor tarball (unpinned, so it tracks Roku's latest), runs it through `resourceMonitorCommand` with `--help`, then checks that a capture against an unreachable address leaves no Xvfb, app process or display lock.
 - **No self-hosted runners:** the repo is public.
 - **Costs:** Windows and macOS hosted minutes bill at a multiple of Linux. Ask the owner before anything that spends money.
