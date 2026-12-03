@@ -82,5 +82,6 @@ npm run live           # scripts/live-smoke.mjs against a device already running
 
 - **Line endings:** `.gitattributes` forces LF on text files.
 - **CI:** GitHub Actions runs build, test and lint on ubuntu and windows (Windows because the Resource Monitor driver ships there), plus a CHANGELOG version check on PRs. Docs-only PRs skip the test jobs.
+- **`rrm-linux` job:** on `ubuntu-24.04`, installs Roku's Linux Resource Monitor tarball (unpinned, so it tracks Roku's latest), runs it through `resourceMonitorCommand` with `--help`, then checks that a capture against an unreachable address leaves no Xvfb, app process or display lock.
 - **No self-hosted runners:** the repo is public.
 - **Costs:** Windows and macOS hosted minutes bill at a multiple of Linux. Ask the owner before anything that spends money.
