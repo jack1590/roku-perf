@@ -1,9 +1,10 @@
-// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite | stubborn | leader.
+// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite | stubborn | leader | orphan.
 import { writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 
 if (process.env.FAKE_RRM_HELPER) {
   // The leader's helper, like Xvfb under xvfb-run: same process group, slow to clean up on SIGTERM.
+  writeFileSync(`${process.env.FAKE_RRM_HELPER}.pid`, String(process.pid));
   process.on('SIGTERM', () => setTimeout(() => { writeFileSync(process.env.FAKE_RRM_HELPER, ''); process.exit(0); }, 300));
   setInterval(() => {}, 1000);
 } else {
@@ -20,9 +21,13 @@ writeFileSync(`${args['output-file']}.argv.json`, JSON.stringify({
   argv: process.argv.slice(2),
   tokenFromEnv: process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? null,
 }));
-if (mode === 'leader') {
+if (mode === 'leader' || mode === 'orphan') {
   // Like xvfb-run: starts a helper in the same process group, then exits at once on SIGTERM.
   spawn(process.execPath, [process.argv[1]], { env: { ...process.env, FAKE_RRM_HELPER: `${args['output-file']}.helper-term` }, stdio: 'ignore' });
+}
+if (mode === 'orphan') {
+  // The leader dies on its own and leaves its helper running, like a crashed xvfb-run.
+  setTimeout(() => { writeFileSync(`${args['output-file']}.leader-gone`, ''); process.exit(2); }, 300);
 }
 
 if (mode === 'straddle') {

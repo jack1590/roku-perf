@@ -217,6 +217,19 @@ test('when the leader exits first, the rest of its group still gets the grace pe
   } finally { delete process.env.FAKE_RRM_MODE; }
 });
 
+test('a leader that exits on its own still gets its group stopped', { skip: process.platform === 'win32' }, async () => {
+  const outFile = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'orphan';
+  try {
+    await assert.rejects(captureResourceMonitor({ target: lan, outFile, seconds: 2, command: [process.execPath, fake] }), { code: 'rrm_exit' });
+    assert.ok(await waitFor(() => existsSync(`${outFile}.helper-term`), 2_000), 'the orphaned helper never got SIGTERM');
+  } finally {
+    delete process.env.FAKE_RRM_MODE;
+    const helper = Number(readFileSync(`${outFile}.helper-term.pid`, 'utf8'));
+    if (helper && alive(helper)) process.kill(helper, 'SIGKILL');
+  }
+});
+
 test('an app that ignores SIGTERM is killed after the grace period', { skip: process.platform === 'win32' }, async () => {
   const outFile = path.join(tmp(), 'session.json');
   process.env.FAKE_RRM_MODE = 'stubborn';
@@ -275,11 +288,12 @@ test('concurrent captures share one exit/SIGINT/SIGTERM handler each, removed af
 
 const rrmModule = new URL('../src/rrm.js', import.meta.url).href;
 /** Runs a Node parent that starts a capture, then does `action` once the fake is up. */
-async function parentDoing(action: string): Promise<{ code: number | null; signal: string | null; pid: number }> {
+async function parentDoing(action: string): Promise<{ code: number | null; signal: string | null; pid: number; outFile: string }> {
   const outFile = path.join(tmp(), 'session.json');
   const script = `
 import { captureResourceMonitor } from ${JSON.stringify(rrmModule)};
 import { readFileSync } from 'node:fs';
+const OUT = ${JSON.stringify(outFile)};
 captureResourceMonitor({ target: { host: '10.0.0.7' }, outFile: ${JSON.stringify(outFile)}, seconds: 20, command: [process.execPath, ${JSON.stringify(fake)}] }).catch(() => {});
 const t = setInterval(() => {
   try { JSON.parse(readFileSync(${JSON.stringify(`${outFile}.argv.json`)}, 'utf8')); } catch { return; }
@@ -295,7 +309,7 @@ const t = setInterval(() => {
     if (pid && alive(pid)) process.kill(pid);
     assert.fail('parent did not exit');
   }
-  return { ...result, pid };
+  return { ...result, pid, outFile };
 }
 
 test('a parent that exits mid-capture leaves no Resource Monitor running', async () => {
@@ -305,6 +319,21 @@ test('a parent that exits mid-capture leaves no Resource Monitor running', async
   try {
     assert.ok(await waitFor(() => !alive(pid)), `fake ${pid} outlived its parent`);
   } finally { if (alive(pid)) process.kill(pid); }
+});
+
+test('a parent that exits after the leader died still kills the rest of its group', { skip: process.platform === 'win32' }, async () => {
+  process.env.FAKE_RRM_MODE = 'orphan';
+  let outFile = '';
+  try {
+    const r = await parentDoing(`const leaderGone = OUT + '.leader-gone';
+  const w = setInterval(() => { try { readFileSync(leaderGone); } catch { return; } clearInterval(w); setTimeout(() => process.exit(3), 50); }, 20);`);
+    outFile = r.outFile;
+    assert.equal(r.code, 3);
+  } finally { delete process.env.FAKE_RRM_MODE; }
+  const helper = Number(readFileSync(`${outFile}.helper-term.pid`, 'utf8'));
+  try {
+    assert.ok(await waitFor(() => !alive(helper)), `helper ${helper} outlived its parent`);
+  } finally { if (alive(helper)) process.kill(helper, 'SIGKILL'); }
 });
 
 test('a parent sent SIGTERM mid-capture kills the app and still exits', async () => {
