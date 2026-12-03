@@ -61,3 +61,40 @@ jobs:
         run: |
           v=$(node -p "require('./package.json').version")
           grep -qE "^## \[($v|Unreleased)\]" CHANGELOG.md || { echo "CHANGELOG.md has no section for $v or [Unreleased]"; exit 1; }
+
+  # Runs Roku's real Linux build through the library's default command, so a change in the tarball
+  # layout or in what Electron needs on a display-less runner shows up here. Never starts an RCE Run.
+  rrm-linux:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install Roku Resource Monitor (Linux)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb dbus-x11 libgtk-3-0 libnss3 libgbm1 libasound2t64
+          mkdir -p "$RUNNER_TEMP/rrm-dl"
+          curl -fsSL -o "$RUNNER_TEMP/rrm-dl/rrm.tar.gz" https://devtools.web.roku.com/roku-resource-monitor/app/roku-resource-monitor-linux64.tar.gz
+          sudo mkdir -p /opt/roku-resource-monitor
+          sudo tar -xzf "$RUNNER_TEMP/rrm-dl/rrm.tar.gz" --strip-components=1 -C /opt/roku-resource-monitor
+      - name: The default command starts the real app headless
+        run: |
+          node --input-type=module -e "
+            import { spawnSync } from 'node:child_process';
+            import { findResourceMonitor, resourceMonitorCommand } from './dist/index.js';
+            const exe = findResourceMonitor();
+            if (!exe) throw new Error('findResourceMonitor() found nothing');
+            const [cmd, ...args] = resourceMonitorCommand(exe);
+            console.log('running:', cmd, ...args, '--help');
+            const r = spawnSync(cmd, [...args, '--help'], { encoding: 'utf8', timeout: 60000 });
+            const out = (r.stdout ?? '') + (r.stderr ?? '');
+            console.log(out.slice(0, 2000));
+            if (!out.includes('--headless')) throw new Error('help text does not mention --headless (status ' + r.status + ')');
+          "

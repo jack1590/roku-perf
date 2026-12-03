@@ -74,12 +74,20 @@ export function rrmArgs(options: RrmOptions): { args: string[]; env: Record<stri
   return { args, env: isRce(target) ? { ROKU_CLOUD_EMULATOR_TOKEN: target.token } : {} };
 }
 
+/** Where Linux setups extract Roku's `roku-resource-monitor-linux64.tar.gz`. */
+export const LINUX_RRM_EXE = '/opt/roku-resource-monitor/roku_resource_monitor';
+
 /**
  * Path of the installed Resource Monitor: `ROKU_RRM_EXE`, else the newest Squirrel `app-*`
- * install on Windows, else the macOS app bundle. Undefined when none is found.
+ * install on Windows, the macOS app bundle, or `linuxExe` on Linux. Undefined when none is found.
  */
-export function findResourceMonitor(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+export function findResourceMonitor(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  linuxExe: string = LINUX_RRM_EXE,
+): string | undefined {
   if (env.ROKU_RRM_EXE) return env.ROKU_RRM_EXE;
+  if (platform === 'linux') return existsSync(linuxExe) ? linuxExe : undefined;
   if (platform === 'win32' && env.LOCALAPPDATA) {
     const base = path.join(env.LOCALAPPDATA, 'roku_resource_monitor');
     if (!existsSync(base)) return undefined;
@@ -93,11 +101,24 @@ export function findResourceMonitor(env: NodeJS.ProcessEnv = process.env, platfo
     return undefined;
   }
   if (platform === 'darwin') {
-    // ponytail: bundle name inferred from productName, not checked on a Mac; set ROKU_RRM_EXE if it differs.
     const exe = '/Applications/roku-resource-monitor.app/Contents/MacOS/roku-resource-monitor';
     return existsSync(exe) ? exe : undefined;
   }
   return undefined;
+}
+
+/**
+ * The command that runs `exe` headless. The Linux build is an Electron app: it needs
+ * `--no-sandbox` (a tarball install has no setuid sandbox helper), and a virtual display when none is set.
+ */
+export function resourceMonitorCommand(
+  exe: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform !== 'linux') return [exe];
+  const app = [exe, '--no-sandbox', '--disable-gpu'];
+  return env.DISPLAY ? app : ['xvfb-run', '-a', ...app];
 }
 
 function cmpVersion(a: string, b: string): number {
@@ -157,7 +178,8 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   }
   const outFile = path.resolve(options.outFile);
   const { args, env } = rrmArgs({ ...options, outFile });
-  const command = options.command ?? [findResourceMonitor() ?? ''];
+  const exe = options.command ? undefined : findResourceMonitor();
+  const command = options.command ?? (exe ? resourceMonitorCommand(exe) : ['']);
   if (!command[0]) {
     throw new PerfError('rrm_not_found', 'Roku Resource Monitor is not installed (or set ROKU_RRM_EXE to its executable)');
   }

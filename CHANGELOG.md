@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Resource Monitor on Linux: `findResourceMonitor` finds `LINUX_RRM_EXE` (`/opt/roku-resource-monitor/roku_resource_monitor`), and the new `resourceMonitorCommand` runs it with `--no-sandbox --disable-gpu`, under `xvfb-run -a` when there is no display. `captureResourceMonitor` uses it by default.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
