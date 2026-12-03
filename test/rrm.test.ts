@@ -207,6 +207,16 @@ test('a finished capture stops the app with SIGTERM first, so it can clean up (X
   assert.ok(await waitFor(() => existsSync(`${outFile}.term`), 2_000), 'the app never saw SIGTERM');
 });
 
+test('when the leader exits first, the rest of its group still gets the grace period', { skip: process.platform === 'win32' }, async () => {
+  // xvfb-run exits on SIGTERM before Xvfb has removed its display lock.
+  const outFile = path.join(tmp(), 'session.json');
+  process.env.FAKE_RRM_MODE = 'leader';
+  try {
+    await captureResourceMonitor({ target: lan, outFile, seconds: 0.3, command: [process.execPath, fake] });
+    assert.ok(await waitFor(() => existsSync(`${outFile}.helper-term`), 2_000), 'the helper was killed before it cleaned up');
+  } finally { delete process.env.FAKE_RRM_MODE; }
+});
+
 test('an app that ignores SIGTERM is killed after the grace period', { skip: process.platform === 'win32' }, async () => {
   const outFile = path.join(tmp(), 'session.json');
   process.env.FAKE_RRM_MODE = 'stubborn';

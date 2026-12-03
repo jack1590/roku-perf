@@ -1,5 +1,12 @@
-// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite | stubborn.
+// Stands in for roku-resource-monitor.exe --headless. FAKE_RRM_MODE: ok | exit2 | noflush | straddle | prefix | interleave | midwrite | stubborn | leader.
 import { writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+
+if (process.env.FAKE_RRM_HELPER) {
+  // The leader's helper, like Xvfb under xvfb-run: same process group, slow to clean up on SIGTERM.
+  process.on('SIGTERM', () => setTimeout(() => { writeFileSync(process.env.FAKE_RRM_HELPER, ''); process.exit(0); }, 300));
+  setInterval(() => {}, 1000);
+} else {
 
 const args = Object.fromEntries(
   process.argv.slice(2).filter((a) => a.startsWith('--')).map((a) => {
@@ -13,6 +20,10 @@ writeFileSync(`${args['output-file']}.argv.json`, JSON.stringify({
   argv: process.argv.slice(2),
   tokenFromEnv: process.env.ROKU_CLOUD_EMULATOR_TOKEN ?? null,
 }));
+if (mode === 'leader') {
+  // Like xvfb-run: starts a helper in the same process group, then exits at once on SIGTERM.
+  spawn(process.execPath, [process.argv[1]], { env: { ...process.env, FAKE_RRM_HELPER: `${args['output-file']}.helper-term` }, stdio: 'ignore' });
+}
 
 if (mode === 'straddle') {
   // No "Error:" line, so the caller falls back to the log tail; its 500-char cut lands inside the token.
@@ -62,4 +73,5 @@ setInterval(() => {
   if (mode === 'noflush') return;
   writeFileSync(args['output-file'], JSON.stringify({ device: {}, channel: { id: args['channel-id'] }, metadata: {}, session: { live: { ticks: n } } }));
 }, 100);
+}
 }
