@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rrmArgs, findResourceMonitor, captureResourceMonitor } from '../src/rrm.js';
+import { rrmArgs, findResourceMonitor, captureResourceMonitor, resourceMonitorCommand, LINUX_RRM_EXE } from '../src/rrm.js';
 import { spawn } from 'node:child_process';
 import { getEventListeners } from 'node:events';
 
@@ -50,6 +50,43 @@ test('findResourceMonitor prefers ROKU_RRM_EXE, then the newest Squirrel app-* f
   assert.equal(findResourceMonitor({ LOCALAPPDATA: root }, 'win32'), path.join(base, 'app-5.1.0', 'roku-resource-monitor.exe'));
   assert.equal(findResourceMonitor({ LOCALAPPDATA: root, ROKU_RRM_EXE: 'C:/x/rrm.exe' }, 'win32'), 'C:/x/rrm.exe');
   assert.equal(findResourceMonitor({ LOCALAPPDATA: tmp() }, 'win32'), undefined);
+});
+
+test('findResourceMonitor on Linux: ROKU_RRM_EXE, else the /opt install when it exists', () => {
+  const exe = path.join(tmp(), 'roku_resource_monitor');
+  assert.equal(LINUX_RRM_EXE, '/opt/roku-resource-monitor/roku_resource_monitor');
+  assert.equal(findResourceMonitor({}, 'linux', exe), undefined);
+  writeFileSync(exe, '');
+  assert.equal(findResourceMonitor({}, 'linux', exe), exe);
+  assert.equal(findResourceMonitor({ ROKU_RRM_EXE: '/x/rrm' }, 'linux', exe), '/x/rrm');
+});
+
+test('resourceMonitorCommand wraps the Linux app in xvfb-run only when there is no display', () => {
+  assert.deepEqual(resourceMonitorCommand('/opt/r/rrm', {}, 'linux'), ['xvfb-run', '-a', '/opt/r/rrm', '--no-sandbox', '--disable-gpu']);
+  assert.deepEqual(resourceMonitorCommand('/opt/r/rrm', { DISPLAY: ':0' }, 'linux'), ['/opt/r/rrm', '--no-sandbox', '--disable-gpu']);
+  assert.deepEqual(resourceMonitorCommand('C:/r/rrm.exe', {}, 'win32'), ['C:/r/rrm.exe']);
+  assert.deepEqual(resourceMonitorCommand('/Applications/r', {}, 'darwin'), ['/Applications/r']);
+});
+
+test('with no command, captureResourceMonitor spawns resourceMonitorCommand(findResourceMonitor())', { skip: process.platform !== 'linux' }, async () => {
+  // A shell wrapper stands in for the installed app, so the Linux flags reach a real process.
+  const dir = tmp();
+  const exe = path.join(dir, 'rrm.sh');
+  writeFileSync(exe, `#!/bin/sh\nexec '${process.execPath}' '${fake}' "$@"\n`, { mode: 0o755 });
+  const saved = { ROKU_RRM_EXE: process.env.ROKU_RRM_EXE, DISPLAY: process.env.DISPLAY };
+  process.env.ROKU_RRM_EXE = exe;
+  process.env.DISPLAY = ':99'; // skips xvfb-run, which the test runner may not have
+  try {
+    const outFile = path.join(dir, 's.json');
+    const r = await captureResourceMonitor({ target: rce, outFile, seconds: 0.3 });
+    assert.equal(r.flushed, true);
+    const { argv } = JSON.parse(readFileSync(`${outFile}.argv.json`, 'utf8'));
+    assert.deepEqual(argv.slice(0, 3), ['--no-sandbox', '--disable-gpu', '--headless']);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });
 
 test('captures, waits for the next flush after the duration, and returns valid JSON', async () => {
