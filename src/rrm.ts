@@ -74,7 +74,7 @@ export function rrmArgs(options: RrmOptions): { args: string[]; env: Record<stri
   return { args, env: isRce(target) ? { ROKU_CLOUD_EMULATOR_TOKEN: target.token } : {} };
 }
 
-/** Where Linux setups extract Roku's `roku-resource-monitor-linux64.tar.gz`. */
+/** Where Linux setups extract Roku's `roku-resource-monitor-linux-x64.tar.gz`. */
 export const LINUX_RRM_EXE = '/opt/roku-resource-monitor/roku_resource_monitor';
 
 /**
@@ -211,11 +211,29 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
   const exited = new Promise<void>((resolve, reject) => {
     // Off the live list at once, so a parent exit never kills a pid that may be reused.
     child.on('exit', (code) => { done = true; exitCode = code; if (child.pid) live.delete(child.pid); resolve(); });
-    child.on('error', (e) => { done = true; reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}`, { cause: e })); });
+    child.on('error', (e) => {
+      done = true;
+      const hint = command[0] === 'xvfb-run' ? ' (install xvfb, or set DISPLAY to a running X server)' : '';
+      reject(new PerfError('rrm_not_found', `cannot start ${command[0]}: ${e.message}${hint}`, { cause: e }));
+    });
   });
   exited.catch(() => {});
   /** Kills the app once, if it is still running. */
   const stop = () => { if (!done && child.pid && live.delete(child.pid)) killTree(child.pid); };
+  /**
+   * SIGTERMs the process group first, so the app and Xvfb can clean up (Xvfb removes its
+   * display lock), then SIGKILLs what is left after `graceMs`. Windows has no SIGTERM: kill at once.
+   */
+  const stopGently = async (graceMs = 2_000) => {
+    const pid = child.pid;
+    if (done || !pid || process.platform === 'win32') return stop();
+    try { process.kill(-pid, 'SIGTERM'); } catch { return stop(); }
+    const end = Date.now() + graceMs;
+    while (!done && Date.now() < end) await wait(50);
+    stop();
+    // The group leader (xvfb-run) can exit before Xvfb does. A group id stays taken while any member lives.
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* group already gone */ }
+  };
   if (child.pid) track(child.pid);
   signal?.addEventListener('abort', stop, { once: true });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -247,7 +265,7 @@ export async function captureResourceMonitor(options: RrmCaptureOptions): Promis
     if (done && exitCode !== 0 && !flushed) throw exitError();
   } finally {
     signal?.removeEventListener('abort', stop);
-    stop();
+    if (signal?.aborted) stop(); else await stopGently();
     if (child.pid) live.delete(child.pid);
     if (!live.size) unhook();
   }

@@ -87,11 +87,11 @@ const rrm = await captureResourceMonitor({ target, outFile: 'out/session.json', 
 
 **Finding the app.** `findResourceMonitor()` checks `ROKU_RRM_EXE`, then the newest `%LOCALAPPDATA%\roku_resource_monitor\app-*\roku-resource-monitor.exe` on Windows, then `/Applications/roku-resource-monitor.app` on macOS, then `LINUX_RRM_EXE` (`/opt/roku-resource-monitor/roku_resource_monitor`) on Linux.
 
-**Linux.** Roku ships a headless-ready Linux build. `resourceMonitorCommand(exe)` adds `--no-sandbox --disable-gpu`, and wraps the app in `xvfb-run -a` when `DISPLAY` is unset. Install it once, for example on an `ubuntu-latest` CI runner:
+**Linux.** Roku ships a headless-ready Linux build. `resourceMonitorCommand(exe)` adds `--no-sandbox --disable-gpu`, and wraps the app in `xvfb-run -a` when `DISPLAY` is unset. At the end of a capture the app gets SIGTERM, then SIGKILL after 2 s, so Xvfb can remove its display lock. For full control (your own wrapper, a stale `DISPLAY`), pass `command`. Install it once, for example on an `ubuntu-24.04` CI runner (Roku's docs give the URL as `…-linux64.tar.gz`, which answers 404):
 
 ```sh
-sudo apt-get install -y xvfb dbus-x11 libgtk-3-0 libnss3 libgbm1 libasound2t64
-mkdir -p rrm-dl && curl -fsSL -o rrm-dl/rrm.tar.gz https://devtools.web.roku.com/roku-resource-monitor/app/roku-resource-monitor-linux64.tar.gz
+sudo apt-get install -y xvfb dbus-x11 libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+mkdir -p rrm-dl && curl -fsSL -o rrm-dl/rrm.tar.gz https://devtools.web.roku.com/roku-resource-monitor/app/roku-resource-monitor-linux-x64.tar.gz
 sudo mkdir -p /opt/roku-resource-monitor && sudo tar -xzf rrm-dl/rrm.tar.gz --strip-components=1 -C /opt/roku-resource-monitor
 ```
 

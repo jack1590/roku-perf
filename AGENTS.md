@@ -64,7 +64,7 @@ npm run live           # scripts/live-smoke.mjs against a device already running
 - **RCE token:** only ever sent after roku-rce's `assertTokenUrl` passes (https, `rce.roku.com`, port 443), never on a command line, and redacted from every error message. A test covers each new place the token goes.
 - **RCE costs:** a Cloud Device Run bills per minute. Tests never start one; `npm run live` only uses a Run that is already up. Ask the owner before starting a Run.
 - **No exhaustion payloads:** never write or quote CPU- or memory-exhaustion inputs. Use work counters on small N.
-- **Downloaded artifacts are untrusted:** each goes in its own empty directory and is never executed. Python that reads them runs with `-I`.
+- **Downloaded artifacts are untrusted:** each goes in its own empty directory and is never executed. Python that reads them runs with `-I`. One exception: the CI `rrm-linux` job runs Roku's official Resource Monitor tarball (Apache 2.0) on a throwaway runner, with `persist-credentials: false` and a read-only token.
 - **Dependencies:** check the stdlib and the existing dependencies first. A new one needs a reason in the PR.
 - **Tests:** snapshot tests for output, plain asserts for structural invariants. Never accept a snapshot change without reading the diff.
 - **Known shortcuts:** mark them with a `// ponytail:` comment that names the limit and the upgrade path.
