@@ -101,6 +101,7 @@ export function findResourceMonitor(
     return undefined;
   }
   if (platform === 'darwin') {
+    // Checked 2026-12-03 on a Mac with Resource Monitor 4.2.18: the bundle's executable has this name.
     const exe = '/Applications/roku-resource-monitor.app/Contents/MacOS/roku-resource-monitor';
     return existsSync(exe) ? exe : undefined;
   }
