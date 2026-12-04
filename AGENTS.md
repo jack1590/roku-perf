@@ -46,6 +46,7 @@ docs/             ROADMAP.md, superpowers/plans/
 
 - `CHANGELOG.md` follows Keep a Changelog, with `## [Unreleased]` on top. Every user-facing PR adds one or two lines (Added, Changed, Fixed, Security). Measured numbers come from CI, never from a local run.
 - A release (a git tag plus a GitHub Release) is cut at each step the PO calls done. Versions stay 0.x until v1.0.0.
+- **npm:** the owner publishes with `npm ci && npm publish` from the release tag (it needs their npm credentials). Never `--ignore-scripts`: `prepublishOnly` builds `dist/`. CI checks that `npm pack` lists `dist/index.js`.
 - Every PO verdict rules on the changelog (is the entry accurate? does the merge complete a release?) and on the README (does the quick start or the example change?).
 
 ## Commands
